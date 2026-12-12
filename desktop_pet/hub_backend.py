@@ -112,13 +112,11 @@ class HubBackend:
             'shortcuts': store.get('plugin.shortcuts.items', []),
             'actions': actions, 'favorites': app.favorite_ids(), 'usage': self._usage(),
             'settings': {'behavior': store.get('pet.behavior', {}),
-                         'accent': store.get('accent', '#778EE3'),
-                         'skin_path': store.get('skin_path'),
                          'speech': store.get('companion.speech', True),
-                         'pet_visible': not app.pet_hidden, 'scale': getattr(app, 'live2d_scale', .8),
+                         'pet_visible': not app.pet_hidden, 'scale': getattr(app, 'renderer_scale', .8),
                          'double_click': store.get('navigation.double_click', 'companion.idle'),
                          'favorite_hotkeys': store.get('navigation.favorite_hotkeys', False),
-                         'startup': startup, 'live2d_mode': bool(getattr(app, 'live2d_mode', False)),
+                         'startup': startup, 'renderer_mode': bool(getattr(app, 'renderer_mode', False)),
                          'hotkey_registered': bool(getattr(getattr(app, 'hotkey', None), 'registered', False))},
             'plugins': plugins, 'history': list(getattr(app, 'history', [])),
             'summary': {'focus_minutes': store.event_sum(datetime.now().date().isoformat(), 'focus_planned_minutes'),
@@ -189,7 +187,6 @@ class HubBackend:
             else:
                 raise ValueError('未知待办操作')
             plugin.ctx.set('todos', rows)
-            plugin.refresh()
             if command == 'todo.toggle' and done and not was_done:
                 plugin.ctx.emit('success')
             if command == 'todo.save' and not p.get('id'):
@@ -244,7 +241,6 @@ class HubBackend:
             else:
                 raise ValueError('未知提醒操作')
             plugin.ctx.set('reminders', rows)
-            plugin.refresh()
             if command == 'reminder.save' and not p.get('id'):
                 app.registry.note_invoked('productivity.reminder')
             return '提醒已更新'
@@ -330,7 +326,6 @@ class HubBackend:
                 plugin.continuous = 0
             else:
                 raise ValueError('未知统计操作')
-            plugin.refresh()
             return '统计设置已更新'
         if command.startswith('settings.'):
             return self._settings(command, p)
@@ -397,31 +392,7 @@ class HubBackend:
 
     def _settings(self, command, p):
         app, store = self.app, self.app.store
-        if command == 'settings.skin':
-            if app.live2d_mode:
-                raise ValueError('PNG 外观仅适用于图片模式')
-            path = p.get('path')
-            image = None
-            if path is not None:
-                from pathlib import Path
-                import tkinter as tk
-                path = self.text(path, '图片路径', 4096)
-                if Path(path).suffix.lower() != '.png' or not Path(path).is_file():
-                    raise ValueError('请选择有效 PNG 图片')
-                try:
-                    source = tk.PhotoImage(master=app.root, file=path)
-                    factor = max(1, (max(source.width(), source.height()) + 179) // 180)
-                    image = source.subsample(factor)
-                except tk.TclError as exc:
-                    raise ValueError('无法读取 PNG 图片') from exc
-            store.set('skin_path', path)
-            app.custom_image = image
-        elif command == 'settings.accent':
-            color = p.get('color')
-            if not isinstance(color, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
-                raise ValueError('请选择有效配色')
-            store.set('accent', color)
-        elif command == 'settings.focused':
+        if command == 'settings.focused':
             app.focused = self.boolean(p.get('enabled'))
         elif command == 'settings.dnd':
             enabled = self.boolean(p.get('enabled'))
@@ -430,15 +401,22 @@ class HubBackend:
             if enabled and app.bubble:
                 app.bubble.destroy()
                 app.bubble = None
-                if app.live2d and app.live2d.ready:
-                    app.live2d.state(notificationBusy=False, speechMs=0)
+                if app.renderer and app.renderer.ready:
+                    app.renderer.state(notificationBusy=False, speechMs=0)
             if dnd_changed:
                 app.registry.note_invoked('settings.dnd')
         elif command == 'settings.speech':
             store.set('companion.speech', self.boolean(p.get('enabled')))
+        elif command == 'settings.frequency':
+            from desktop_pet.services.motion import MotionSchedule
+            rate = self.text(p.get('value'), '动作频率', 12)
+            if rate not in MotionSchedule.periods:
+                raise ValueError('未知动作频率')
+            values = store.get('pet.behavior', {})
+            store.set('pet.behavior', {**values, 'frequency': rate})
         elif command == 'settings.behavior':
             key = p.get('key')
-            if key not in ('breathe', 'blink', 'wings', 'hair', 'mouth', 'actions'):
+            if key not in ('actions', 'responses'):
                 raise ValueError('未知行为选项')
             values = store.get('pet.behavior', {})
             values[key] = self.boolean(p.get('enabled'))
@@ -446,25 +424,25 @@ class HubBackend:
         elif command == 'settings.visible':
             app.set_pet_hidden(not self.boolean(p.get('visible')))
         elif command == 'settings.scale':
-            if not app.live2d_mode:
-                raise ValueError('此大小设置仅适用于 Live2D 角色')
+            if not app.renderer_mode:
+                raise ValueError('此大小设置仅适用于 WebP 角色')
             value = self.number(p.get('scale'), .5, 1.25)
             old_w, old_h = app.pet_width, app.pet_height
-            previous_scale = app.live2d_scale
+            previous_scale = app.renderer_scale
             try:
-                app.live2d_scale = value
-                new_w, new_h = app.live2d_size()
+                app.renderer_scale = value
+                new_w, new_h = app.renderer_size()
             finally:
-                app.live2d_scale = previous_scale
+                app.renderer_scale = previous_scale
             new_x = max(0, min(app.pet_x + (old_w - new_w) // 2, app.root.winfo_screenwidth() - new_w))
             new_y = max(0, min(app.pet_y + old_h - new_h, app.root.winfo_screenheight() - new_h))
             store.write_batch({'live2d.scale': value, 'pet_position': [new_x, new_y]})
-            app.live2d_scale = value
+            app.renderer_scale = value
             app.pet_width, app.pet_height = new_w, new_h
             app.pet_x, app.pet_y = new_x, new_y
             app.pet.geometry(f'{new_w}x{new_h}+{new_x}+{new_y}')
-            if app.live2d:
-                app.live2d.resize((new_w, new_h), (new_x, new_y))
+            if app.renderer:
+                app.renderer.resize((new_w, new_h), (new_x, new_y))
         elif command == 'settings.favorites':
             ids = p.get('ids')
             if not isinstance(ids, list) or len(ids) > 4 or any(not isinstance(key, str) or key not in app.registry.items for key in ids) or len(set(ids)) != len(ids):

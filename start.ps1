@@ -1,4 +1,4 @@
-param([switch]$Live2D, [switch]$NoSandbox)
+param([switch]$NoSandbox)
 $ErrorActionPreference = 'Stop'
 $petRoot = $PSScriptRoot
 $petBundled = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\pythonw.exe'
@@ -10,6 +10,5 @@ if (Test-Path -LiteralPath $petBundled) {
     $petPython = $petCommand.Source
 }
 $petArguments = '"' + (Join-Path $petRoot 'run.py') + '"'
-if ($Live2D) { $petArguments += ' --live2d' }
-if ($NoSandbox) { $petArguments += ' --live2d-no-sandbox' }
+if ($NoSandbox) { $petArguments += ' --webp-no-sandbox' }
 Start-Process -FilePath $petPython -ArgumentList $petArguments -WorkingDirectory $petRoot -WindowStyle Hidden

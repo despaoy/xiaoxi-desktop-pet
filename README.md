@@ -1,10 +1,10 @@
 # 小汐桌宠
 
-小汐是 Windows 桌面伙伴，提供 AI 待机动画、应用使用统计、计时提醒、待办与快捷操作。
+小汐是 Windows 桌面伙伴，提供透明待机、点头、招手、思考、应用使用统计、计时提醒、待办与快捷操作。
 
 ## 下载与使用
 
-在 [GitHub Releases](https://github.com/despaoy/xiaoxi-desktop-pet/releases) 选择版本，下载对应的 Windows x64 ZIP。解压整个压缩包，保留 XiaoXi.exe 旁边的 _internal 文件夹。双击 XiaoXi.exe 可显示角色，单击角色打开小屋。直接运行发布包无需安装 Python。便携版升级可解压新版到新文件夹，在退出旧版后运行新版。
+在 [GitHub Releases](https://github.com/despaoy/xiaoxi-desktop-pet/releases) 选择版本，下载对应的 Windows x64 ZIP。解压整个压缩包，保留 XiaoXi.exe 旁边的 _internal 文件夹。双击 XiaoXi.exe 可显示角色，单击角色打开小屋。小屋或角色加载失败时会显示错误，详细原因可在数据目录的 app.log 查看。直接运行发布包无需安装 Python。便携版升级可解压新版到新文件夹，在退出旧版后运行新版。
 
 每个软件版本对应一个 v主版本.次版本.修订号 标签。Release 附件提供 Windows 成品和 SHA256SUMS.txt。GitHub 自动生成的 Source code 压缩包只包含源码。resources-v26 是历史美术资源标签。
 
@@ -23,7 +23,13 @@ py -3.12 -m venv .venv
 .\install-desktop.ps1
 ```
 
-默认 AI 待机素材位于 review/live2d/idle-clean.webp，已随源码提供。构建产物位于 dist/XiaoXi。通过仓库安装的桌面版本可检查 main 并执行快进更新。开发分支或含本地改动的工作区请先处理版本差异。
+通过右键菜单或小屋的「动作与互动」播放点头、招手和思考。播放结束后自动回到待机。素材清单见 [RESOURCES.md](RESOURCES.md)，验证步骤见 [测试与发布](docs/TESTING_AND_RELEASE.md)。构建产物位于 dist/XiaoXi。通过仓库安装的桌面版本可检查 main 并执行快进更新。开发分支或含本地改动的工作区请先处理版本差异。
+
+## 陪伴动作
+
+在小屋的设置中分别控制自主动作和事件回应。自主动作提供偶尔、适中、活泼三档。默认间隔 100–180 秒，动作结束后重新计时。点头与思考按权重抽取，近期动作降低重复概率。连续 45 秒无键鼠输入时不再发起随机动作。保持桌面解锁且五分钟没有输入后，恢复操作时可以触发一次招手。只读取系统的空闲秒数。
+
+勾选完成待办、专注计时结束时，小汐会点头。休息结束时招手，提醒或用时提示出现时做思考动作。短时间内只回应一次，避免连续打扰。手动点播优先，专注、免打扰、编辑输入、隐藏角色及锁屏时暂停自动回应，恢复时不会补播积压动作。动作开关与台词开关独立。
 
 ## 本地数据
 

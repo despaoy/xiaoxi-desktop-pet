@@ -9,7 +9,7 @@ import tempfile
 from desktop_pet import apps, platform_win
 from desktop_pet.usage_views import resolve_screen_entries, screen_records
 from desktop_pet.storage import Store
-from desktop_pet.usage_dashboard import UsageDashboard
+from desktop_pet.hub_backend import HubBackend
 
 
 class UsageViewsTests(unittest.TestCase):
@@ -20,14 +20,11 @@ class UsageViewsTests(unittest.TestCase):
                 day = datetime.now().date().isoformat()
                 store.add_usage(day, 'chrome', 125)
                 store.add_usage(day, 'steam', 600)
-                scope = SimpleNamespace(value='all')
-                scope.get = lambda: scope.value
-                view = SimpleNamespace(app=SimpleNamespace(store=store), scope=scope,
-                                       period=SimpleNamespace(get=lambda: '今天'))
-                self.assertEqual({r.id for r in UsageDashboard._load(view)[0]}, {'chrome', 'steam'})
-                scope.value = 'screen'
-                with patch('desktop_pet.usage_dashboard.current_screen_entries', return_value=[apps.ENTRIES['chrome'], apps.ENTRIES['wechat']]):
-                    self.assertEqual([(r.id, r.seconds) for r in UsageDashboard._load(view)[0]], [('chrome', 125), ('wechat', 0)])
+                view = HubBackend(SimpleNamespace(store=store, plugins=SimpleNamespace(plugins={})))
+                self.assertEqual({r['id'] for r in view._usage()['records']}, {'chrome', 'steam'})
+                store.set('usage.view', 'screen')
+                with patch('desktop_pet.hub_backend.current_screen_entries', return_value=[apps.ENTRIES['chrome'], apps.ENTRIES['wechat']]):
+                    self.assertEqual([(r['id'], r['seconds']) for r in view._usage()['records']], [('chrome', 125), ('wechat', 0)])
                 self.assertEqual(store.usage_total(day), 725)
             finally:
                 store.close()

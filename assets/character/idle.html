@@ -1,0 +1,61 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}img{display:block;width:100%;height:100%;object-fit:contain;object-position:center bottom;user-select:none;touch-action:none}</style><img id="pet" alt="小汐" draggable="false"><script src="qwebchannel.js"></script><script>
+new QWebChannel(qt.webChannelTransport,channel=>{
+ const bridge=channel.objects.pet,pet=document.getElementById('pet');
+ const duration = new Map([['nod',1818],['wave',4000],['think',4438]]);
+ const cache = new Map();
+ let serial=0, timer, url, layer;
+ function reset(){
+   ++serial;
+   clearTimeout(timer);
+   if(layer) layer.remove();
+   if(url) URL.revokeObjectURL(url);
+   layer=url=null;
+   pet.style.opacity='1';
+ }
+ async function play(name){
+   reset();
+   if(!duration.has(name)) return;
+   const ticket=serial;
+   try {
+     if(!cache.has(name)) cache.set(name,fetch('actions/'+name+'.webp').then(r=>{
+       if(!r.ok) throw Error(r.status);
+       return r.blob();
+     }));
+     const blob=await cache.get(name);
+     if(ticket!==serial) return;
+     const img=layer=new Image();
+     img.style.cssText='position:absolute;inset:0;pointer-events:none';
+     img.onerror=()=>{if(ticket===serial){cache.delete(name);reset();bridge.error('动作解码失败：'+name)}};
+     img.onload=()=>{
+       if(ticket!==serial) return;
+       document.body.appendChild(img);
+       pet.style.opacity='0';
+       bridge.actionStarted(name);
+       timer=setTimeout(reset,duration.get(name));
+     };
+     url=URL.createObjectURL(blob);
+     img.src=url;
+   } catch(e){
+     cache.delete(name);
+     if(ticket!==serial) return;
+     reset();
+     bridge.error('动作加载失败：'+name+' ('+e.message+')');
+   }
+ }
+ bridge.stateChanged.connect(raw=>{
+   const state=JSON.parse(raw);
+   if(state.visible===false) reset();
+   else if(state.clip) play(state.clip);
+ });
+ pet.onload=()=>bridge.event('ready');
+ pet.onerror=()=>bridge.error('待机动画加载失败');
+ let press=null;
+ pet.onpointerdown=e=>{if(e.button===0){press={x:e.screenX,y:e.screenY,drag:false};pet.setPointerCapture(e.pointerId);bridge.beginDrag();}};
+ pet.onpointermove=e=>{if(press){const dx=e.screenX-press.x,dy=e.screenY-press.y;if(Math.abs(dx)+Math.abs(dy)>5)press.drag=true;if(press.drag)bridge.drag(dx,dy);}};
+ pet.onpointerup=e=>{if(press){if(press.drag)bridge.endDrag();else bridge.event('click');press=null;pet.releasePointerCapture(e.pointerId);}};
+ pet.onpointercancel=()=>{if(press?.drag)bridge.endDrag();press=null;};
+ pet.onpointerenter=()=>bridge.event('hover');pet.onpointerleave=()=>bridge.event('leave');
+ pet.oncontextmenu=e=>{e.preventDefault();bridge.event('menu');};
+ pet.src='idle-clean.webp';
+});
+</script></html>

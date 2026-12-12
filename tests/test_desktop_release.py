@@ -9,9 +9,6 @@ from desktop_pet.paths import migrate_legacy_data
 from desktop_pet.storage import Store
 from desktop_pet.graphics import rounded_bitmap, Image
 from desktop_pet.menu import Card
-from desktop_pet.actions import Action, ActionRegistry
-from desktop_pet.hub import Hub
-from desktop_pet.usage_dashboard import UsageDashboard
 
 
 class DataMigrationTests(unittest.TestCase):
@@ -82,78 +79,3 @@ class NativeWindowTests(unittest.TestCase):
                 card.destroy()
                 root.destroy()
                 store.close()
-
-
-class ResponsiveContentTests(unittest.TestCase):
-    def setUp(self):
-        try:
-            self.root = tk.Tk()
-        except tk.TclError as error:
-            self.skipTest(str(error))
-        self.root.withdraw()
-        self.directory = tempfile.TemporaryDirectory()
-        self.store = Store(self.directory.name)
-        registry = ActionRegistry()
-        for index in range(7):
-            registry.add(Action(f'action{index}', 'companion', f'测试互动 {index}', lambda: None))
-        noop = lambda *args: None
-        self.app = SimpleNamespace(root=self.root, store=self.store, registry=registry,
-            pet_hidden=False, plugins=SimpleNamespace(plugins={}), favorite_ids=lambda: [],
-            edit_favorites=noop, close_hub=noop, toggle_pet_visibility=noop,
-            show_panel=noop, show_usage_dashboard=noop, invoke_action=noop)
-
-    def tearDown(self):
-        self.root.destroy()
-        self.store.close()
-        self.directory.cleanup()
-
-    def resize(self, window, width, height):
-        window.geometry(f'{width}x{height}+10+10')
-        self.root.update()
-        if isinstance(window, Hub):
-            window._adapt_layout()
-        else:
-            window._draw()
-        self.root.update_idletasks()
-
-    def test_home_uses_full_width_and_reflows_without_losing_navigation(self):
-        view = Hub(self.app)
-        self.resize(view, 680, 700)
-        first = view.today_modules[0]
-        original_height = view.stats[0].winfo_height()
-        self.assertEqual(view._today_columns, 1)
-        self.resize(view, 1600, 900)
-        self.assertEqual(view.body.winfo_width(), 1600)
-        self.assertEqual(view._today_columns, 2)
-        self.assertIs(view.today_modules[0], first)
-        self.assertGreater(view.today_modules[1].winfo_x(), first.winfo_width())
-        self.assertGreater(view.today_board.winfo_width(), 1300)
-        self.assertGreater(view.stats[0].winfo_height(), original_height)
-        view.select('companion')
-        self.assertEqual(view.current, 'companion')
-        self.assertGreater(len({row.grid_info()['column'] for row in view._category_rows.values()}), 1)
-        self.resize(view, 680, 700)
-        self.assertEqual({row.grid_info()['column'] for row in view._category_rows.values()}, {0})
-        view.select('today')
-        self.resize(view, 680, 700)
-        self.assertEqual(view.stats[0].winfo_height(), original_height)
-
-    def test_statistics_keep_labels_inside_window_at_both_sizes(self):
-        from datetime import datetime
-        self.store.set('usage.view', 'all')
-        for name, seconds in [('chrome', 1800), ('vscode', 3600), ('steam', 1200), ('wechat', 600)]:
-            self.store.add_usage(datetime.now().date().isoformat(), name, seconds)
-        view = UsageDashboard(self.app)
-        for width, height, wide in [(580, 600, False), (1600, 900, True), (580, 600, False)]:
-            with self.subTest(width=width):
-                self.resize(view, width, height)
-                self.assertEqual(view.wide_layout, wide)
-                self.assertEqual(view.body.winfo_width(), width)
-                canvas = view.content_canvas
-                texts = [item for item in canvas.find_all() if canvas.type(item) == 'text']
-                self.assertLess(canvas.bbox(texts[0])[3], canvas.bbox(texts[1])[1])
-                for item in canvas.find_all():
-                    if canvas.type(item) == 'text':
-                        left, _, right, _ = canvas.bbox(item)
-                        self.assertGreaterEqual(left, 0, canvas.itemcget(item, 'text'))
-                        self.assertLessEqual(right, canvas.winfo_width(), canvas.itemcget(item, 'text'))

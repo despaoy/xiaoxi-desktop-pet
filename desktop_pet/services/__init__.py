@@ -1,4 +1,4 @@
-"""UI-independent application services, shared by legacy and future views."""
+"""UI-independent application services, shared by the host and plugins."""
 from .state import AppState
 from .notifications import NotificationService
 from .timer import TimerService

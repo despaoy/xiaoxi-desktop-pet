@@ -13,10 +13,8 @@ except ImportError:  # Basic Tk mode remains standard-library-only.
 from desktop_pet.menu_style import display_scale, layout_width, shortcut_presentation, wrap_label
 
 from desktop_pet.actions import CATEGORIES
-from desktop_pet.ui import UI_FONT, draw_icon, CARD, BORDER, HOVER, ACCENT, INK, MUTED
+from desktop_pet.ui import UI_FONT, draw_icon, CARD, BORDER
 
-# Backward-compatible exports used by the unchanged legacy dashboard.
-ICON, SEP = "#718276", "#E8EDE3"
 from desktop_pet.action_usage import recommended_actions
 
 # Menu-only palette: do not change existing windows or saved appearance settings.
@@ -92,7 +90,7 @@ def avoid_rectangles(x, y, width, height, screen_w, screen_h, obstacles):
 def popup_anchor(app):
     # Qt positions/sizes are device-independent; never compare them directly
     # with DPI-aware Tk coordinates. Query the live HWND on every menu opening.
-    actual = native_window_bounds(getattr(app, 'live2d_window_id', None))
+    actual = native_window_bounds(getattr(app, 'renderer_window_id', None))
     if actual is not None:
         return actual
     pet = getattr(app, 'pet', None)

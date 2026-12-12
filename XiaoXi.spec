@@ -3,11 +3,12 @@ from pathlib import Path
 
 root = Path(SPECPATH).resolve()
 datas = [
+    (str(root / 'assets/character/actions'), 'assets/character/actions'),
     (str(root / 'assets' / 'ui'), 'assets/ui'),
     (str(root / 'assets' / 'language'), 'assets/language'),
     (str(root / 'plugins'), 'plugins'),
-    (str(root / 'review/live2d/idle.html'), 'review/live2d'),
-    (str(root / 'review/live2d/idle-clean.webp'), 'review/live2d'),
+    (str(root / 'assets/character/idle.html'), 'assets/character'),
+    (str(root / 'assets/character/idle-clean.webp'), 'assets/character'),
 
 ]
 hiddenimports = [
@@ -31,7 +32,7 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        'cv2', 'numpy', 'matplotlib', 'desktop_pet.smooth_motion',
+        'cv2', 'numpy', 'matplotlib',
         'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtQuickWidgets',
         'PySide6.QtQuick3D', 'PySide6.QtQuickControls2',
         'PySide6.QtPositioning', 'PySide6.QtOpenGL', 'PySide6.QtOpenGLWidgets',

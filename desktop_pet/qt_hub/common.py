@@ -1,8 +1,9 @@
 """Small native Qt controls shared by the cozy hub. No application state here."""
 from pathlib import Path
-from PySide6.QtCore import Qt, QSize, QRectF
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QFrame, QLabel, QPushButton, QHBoxLayout,
+from desktop_pet.services.motion import CLIPS
+from PySide6.QtCore import QTimer, QVariantAnimation, QEasingCurve, Qt, QSize, QRectF
+from PySide6.QtGui import QMovie, QLinearGradient, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QStyle, QStylePainter, QStyleOptionButton, QFrame, QLabel, QPushButton, QHBoxLayout,
                               QVBoxLayout, QWidget, QSizePolicy)
 
 BASE = Path(__file__).resolve().parents[2]
@@ -61,8 +62,48 @@ def label(text='', role='', wrap=True):
     return obj
 
 
+class HubButton(QPushButton):
+    """Move only the painted surface, keeping the layout and hit area stable."""
+    def __init__(self, text):
+        super().__init__(text)
+        self.lift = QVariantAnimation(self)
+        self.lift.setDuration(155)
+        self.lift.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.lift.valueChanged.connect(lambda _: self.update())
+        self.pressed.connect(lambda: self.animate_to(1.0))
+        self.released.connect(lambda: self.animate_to(-1.0 if self.underMouse() else 0.0))
+
+    def animate_to(self, offset):
+        if self.property('nav'):
+            return
+        self.lift.stop()
+        self.lift.setStartValue(self.lift.currentValue() or 0.0)
+        self.lift.setEndValue(offset)
+        self.lift.start()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if self.isEnabled():
+            self.animate_to(-1.0)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.animate_to(0.0)
+
+    def paintEvent(self, event):
+        if self.property('nav'):
+            return super().paintEvent(event)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        option.rect.adjust(0, 1, 0, -1)
+        painter = QStylePainter(self)
+        painter.translate(0, self.lift.currentValue() or 0.0)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+        painter.end()
+
+
 def button(text, icon='spark', primary=False):
-    b=QPushButton(str(text));b.setProperty('primary',primary);b.setIcon(globals()['icon'](icon,'#ffffff' if primary else '#9174b6'))
+    b=HubButton(str(text));b.setProperty('primary',primary);b.setIcon(globals()['icon'](icon,'#ffffff' if primary else '#9174b6'))
     b.setIconSize(QSize(19,19));b.setMinimumHeight(36);b.setCursor(Qt.CursorShape.PointingHandCursor);b.setAccessibleName(str(text))
     return b
 
@@ -93,29 +134,89 @@ class Card(QFrame):
 
 
 class Scene(QWidget):
-    """Aspect-preserving static page illustration; text is always a real widget."""
-    def __init__(self,kind='home',caption='',compact=False,parent=None):
-        super().__init__(parent);self.kind=kind;self.compact=compact;self.pixmap=QPixmap();self.setMinimumHeight(110 if compact else 270)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
-        self.caption=label(caption,'speech');self.caption.setObjectName('sceneSpeech');self.caption.setMaximumWidth(240);self.caption.setMinimumWidth(185);self.caption.setMinimumHeight(70 if compact else 76)
-        l=QVBoxLayout(self);l.setContentsMargins(145 if compact else 20,8 if compact else 18,20,8 if compact else 18);l.addWidget(self.caption,0,Qt.AlignmentFlag.AlignLeft if compact else Qt.AlignmentFlag.AlignRight);l.addStretch()
-        self.load_art()
+    """Keep the native WebP decoder active only for a visible character."""
+    def __init__(self, kind='home', caption='', compact=False, parent=None):
+        super().__init__(parent)
+        self.compact = compact
+        self.setMinimumHeight(86 if compact else 198)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.caption = label(caption, 'muted' if compact else 'speech')
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 8, 125 if compact else 175, 8)
+        layout.addStretch()
+        if not compact:
+            layout.addWidget(label('小汐在这里' if kind == 'interaction' else '欢迎回来', 'hero'))
+        layout.addWidget(self.caption)
+        layout.addStretch()
+        self.poster = QPixmap(str(BASE / 'assets/ui/menu-avatar.png')) if compact else None
+        self.movie = None
+        self.clip_end = QTimer(self)
+        self.clip_end.setSingleShot(True)
+        self.clip_end.timeout.connect(lambda: self.play_clip('companion.idle'))
+        if not compact:
+            self.play_clip('companion.idle')
 
-    def load_art(self):
-        path=BASE/'assets'/'ui'/'scenes'/f'{self.kind}.png'
-        if not path.exists():path=BASE/'assets'/'ui'/'app-icon.png'
-        self.pixmap.load(str(path));self.update()
+    def play_clip(self, action_id):
+        name = action_id.partition('.')[2]
+        if self.compact or (name != 'idle' and name not in CLIPS):
+            return
+        self.clip_end.stop()
+        if self.movie:
+            self.movie.stop()
+            self.movie.deleteLater()
+        file = 'idle-clean.webp' if name == 'idle' else f'actions/{name}.webp'
+        self.movie = QMovie(str(BASE / 'assets/character' / file), parent=self)
+        self.movie.frameChanged.connect(self.update_frame)
+        self.movie.error.connect(self.movie_error)
+        self.animation_error = ''
+        if not self.movie.isValid():
+            self.movie_error()
+            return
+        if name != 'idle':
+            self.clip_end.start(CLIPS[name][1])
+        if self.isVisible():
+            self.movie.start()
 
-    def paintEvent(self,event):
-        p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        path=QPainterPath();path.addRoundedRect(QRectF(self.rect()),20,20);p.setClipPath(path)
-        p.fillRect(self.rect(),QColor('#fffaf4'))
-        if not self.pixmap.isNull():
-            source=QRectF(0,140,self.pixmap.width(),850) if self.compact else QRectF(0,130,1050,1000);factor=min(self.width()/source.width(),self.height()/source.height())
-            # Cover without stretching. The source artwork is intentionally free of UI.
-            w,h=source.width()*factor,source.height()*factor
-            p.drawPixmap(QRectF(0,(self.height()-h)/2,w,h),self.pixmap,QRectF(source))
-        p.end()
+    def movie_error(self, *_):
+        self.clip_end.stop()
+        self.animation_error = '动画读取失败\\n' + Path(self.movie.fileName()).name
+        self.update()
+
+    def update_frame(self, index):
+        self.update(max(0, self.width()-245), 0, 245, self.height())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.movie and self.movie.isValid():
+            self.movie.start()
+
+    def hideEvent(self, event):
+        if self.movie:
+            self.movie.setPaused(True)
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        dark = getattr(self.window(), 'dark', False)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        gradient = QLinearGradient(0, 0, self.width(), self.height())
+        gradient.setColorAt(0, QColor('#302d50' if dark else '#e5e0ff'))
+        gradient.setColorAt(1, QColor('#474269' if dark else '#f6eefc'))
+        painter.setBrush(gradient)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(QRectF(self.rect()), 20, 20)
+        frame = self.movie.currentPixmap() if self.movie else self.poster
+        if getattr(self, 'animation_error', ''):
+            painter.setPen(QColor('#b43f57'))
+            painter.drawText(self.rect().adjusted(0, 0, -12, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self.animation_error)
+        elif not frame.isNull():
+            h = min(self.height()-8, 275)
+            w = h * frame.width() / frame.height()
+            right = 30 if self.compact else min(48, self.width() * .045)
+            painter.drawPixmap(QRectF(self.width()-w-right, (self.height()-h)/2, w, h),
+                               frame, QRectF(frame.rect()))
+        painter.end()
 
 
 class CardColumns(QWidget):

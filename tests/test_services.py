@@ -192,7 +192,7 @@ class ServiceTests(unittest.TestCase):
         app.state, app.notifications = self.state, self.notifications
         app.panel, app.pet = None, object()
         app.bubble = bubble = Mock()
-        app.live2d = SimpleNamespace(ready=True, state=Mock())
+        app.renderer = SimpleNamespace(ready=True, state=Mock())
         self.notifications.publish('提醒', '一')
         with patch('desktop_pet.app.messagebox.showinfo'):
             app.toggle_dnd()
@@ -200,7 +200,7 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(app.bubble)
         self.assertEqual(len(self.notifications.queue), 0)
         self.assertEqual(len(self.notifications.history), 1)
-        app.live2d.state.assert_called_once_with(notificationBusy=False, speechMs=0)
+        app.renderer.state.assert_called_once_with(notificationBusy=False, speechMs=0)
 
     def test_failed_app_focus_write_preserves_visible_state(self):
         from desktop_pet.app import App

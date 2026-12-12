@@ -1,24 +1,23 @@
 # 测试基线与干净发布
 
-## 1. 默认基线（不需要完整角色美术源）
+## 日常验证
+
+运行 `python tools/test_headless.py`。Qt 使用离屏渲染，必须创建原生 Tk 窗口的测试会明确标记为跳过。此入口不会验证真实桌面的窗口焦点、任务栏、菜单定位或 DPI。
+
+## 1. 交互式验证（会弹出多个测试窗口）
+
+仅在独立测试桌面或明确安排的测试时段运行下面的完整套件。
 
 在仓库根目录运行：
 
 ```sh
 python -m unittest discover -s tests -v
-node --test tests/js/behavior-controller.test.js
+node --test tests/js/webp-player.test.js
 ```
 
-默认基线涵盖存储、插件、计时、导航、对话、帧调度、前端状态与发布保护。`test_companion.py` 的时间线单元测试使用小型固定动作数据，不再让缺少可选旧角色素材导致所有对话测试失败。真实角色包兼容性仍有独立测试，安装素材后会执行；错误的 JSON、动作或持续时间不会被跳过。
+测试覆盖存储、插件、计时、导航、对话、动作调度、WebP 播放和发布保护。单独运行 Node.js 测试验证播放器。
 
-明确区分通过与未验证：
-
-- 没有显示服务时，真实 Tk 控件测试会跳过；不是视觉验收通过。
-- 缺少旧图片渲染依赖（cv2 / numpy / Pillow）时，旧渲染测试模块明确跳过。其他导入错误仍失败。
-- 缺少旧角色包或 atlas 时，只跳过对应的真实素材集成测试。Live2D 正式版不依赖这个旧美术包，相关路径见 `RESOURCES.md`。
-- JavaScript 测试需要 Node.js。Python 内的 JS 桥测试不能替代单独运行上面的 Node 命令。
-
-旧图片模式发布前，应按 `requirements-motion.txt` 安装依赖、配置 `RESOURCES.md` 中的角色素材，重新运行全套测试，确认这些旧渲染集成项不再跳过。Windows 桌面发布还必须实际运行 Tk / Qt、验证 DPI 和窗口交互；无头测试不能代替它们。
+无头测试跳过真实 Tk 窗口。发布前仍需在 Windows 桌面验证菜单、焦点、DPI 和窗口交互。
 
 ## 2. 发布数据边界
 

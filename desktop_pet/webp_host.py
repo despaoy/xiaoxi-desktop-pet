@@ -5,8 +5,8 @@ import traceback
 BASE = Path(__file__).resolve().parent.parent
 
 
-def run(connection, position, model_version=28, disable_sandbox=False,
-        size=(330, 345), visible=True, review_window=False):
+def run(connection, position, disable_sandbox=False,
+        size=(330, 345), visible=True):
     import os
     import sys
     from desktop_pet import windowing
@@ -57,7 +57,7 @@ def run(connection, position, model_version=28, disable_sandbox=False,
 
         server = ThreadingHTTPServer(
             ('127.0.0.1', 0),
-            partial(Handler, directory=str(BASE / 'review/live2d')))
+            partial(Handler, directory=str(BASE / 'assets/character')))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stage = 'server'
         connection.send({'event': 'loading', 'stage': stage})
@@ -88,14 +88,10 @@ def run(connection, position, model_version=28, disable_sandbox=False,
 
         window.loadFinished.connect(page_loaded)
         window.page().renderProcessTerminated.connect(renderer_terminated)
-        window.setWindowTitle('银白龙娘 · Live2D 桌宠')
+        window.setWindowTitle('小汐 · 桌面伙伴')
         window.setWindowFlags(Qt.WindowType.FramelessWindowHint |
                               Qt.WindowType.WindowStaysOnTopHint |
                               Qt.WindowType.Tool)
-        if review_window:
-            # A normal development window is discoverable by accessibility/capture tools.
-            window.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint)
-            window.setWindowTitle('小汐 Live2D 候选视觉检查')
         window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         window.setStyleSheet('background: transparent')
         window.page().setBackgroundColor(QColor('transparent'))
@@ -122,33 +118,12 @@ def run(connection, position, model_version=28, disable_sandbox=False,
             def event(self, name):
                 if name in ('ready', 'click', 'menu', 'hover', 'leave'):
                     connection.send({'event': name, 'x': window.x(), 'y': window.y(),
-                                     'hwnd': int(window.winId()),
-                                     'modelVersion': int(model_version)})
+                                     'hwnd': int(window.winId())})
 
             @Slot(str)
             def error(self, message):
                 connection.send({'event': 'error', 'stage': '页面脚本',
                                  'message': str(message)[:2000]})
-
-            @Slot(float, int, float)
-            def sample(self, breath, frames, faceY):
-                connection.send({'event': 'sample', 'breath': breath,
-                                 'frames': frames, 'faceY': faceY})
-
-            @Slot(float, float)
-            def mouthSample(self, value, height):
-                connection.send({'event': 'mouth', 'value': value, 'height': height})
-
-            @Slot(float, int, float, float)
-            def motionSample(self, elapsed, frames, left_width, right_width):
-                connection.send({'event': 'motion', 'elapsed': elapsed, 'frames': frames,
-                                 'leftWidth': left_width, 'rightWidth': right_width})
-
-            @Slot(str, float, float, float)
-            def interactionSample(self, action, eye_height, wing_width, mouth_height):
-                connection.send({'event': 'interaction', 'action': action,
-                                 'eyeHeight': eye_height, 'wingWidth': wing_width,
-                                 'mouthHeight': mouth_height})
 
             @Slot(str)
             def actionStarted(self, action):
@@ -216,9 +191,9 @@ def run(connection, position, model_version=28, disable_sandbox=False,
         connection.close()
 
 
-class Live2DHost:
-    def __init__(self, position, model_version=28, disable_sandbox=False,
-                 size=(330, 345), visible=True, review_window=False):
+class WebPHost:
+    def __init__(self, position, disable_sandbox=False,
+                 size=(330, 345), visible=True):
         import multiprocessing
         import time
         self.started = time.monotonic()
@@ -228,8 +203,8 @@ class Live2DHost:
         context = multiprocessing.get_context('spawn')
         self.connection, child = context.Pipe()
         self.process = context.Process(
-            target=run, args=(child, position, model_version, self.disable_sandbox,
-                              self.size, self.visible, review_window), daemon=True)
+            target=run, args=(child, position, self.disable_sandbox,
+                              self.size, self.visible), daemon=True)
         self.process.start()
         child.close()
         self.ready = False
@@ -239,8 +214,8 @@ class Live2DHost:
         try:
             while self.connection.poll():
                 result.append(self.connection.recv())
-        except (EOFError, OSError):
-            pass
+        except (EOFError, OSError) as exc:
+            result.append({'event': 'error', 'stage': '渲染通信', 'message': str(exc) or '动画进程连接中断'})
         return result
 
     def state(self, **values):

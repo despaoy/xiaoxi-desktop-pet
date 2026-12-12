@@ -143,7 +143,7 @@ def startup_command(background=True):
             if windowed.exists():
                 python = windowed
         parts = [str(python), str(Path(__file__).resolve().parent.parent / 'run.py'),
-                 '--live2d', '--live2d-no-sandbox']
+                 '--webp-no-sandbox']
     if background:
         parts.append('--background')
     return subprocess.list2cmdline(parts)

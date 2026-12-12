@@ -32,14 +32,14 @@ class HubIntegrationTests(unittest.TestCase):
         self.app.favorite_ids=lambda:self.store.get('navigation.favorites',[])
         self.app.pet_hidden=False
         self.app.history=[]
-        self.app.live2d_mode=True
-        self.app.live2d_scale=.8
+        self.app.renderer_mode=True
+        self.app.renderer_scale=.8
         self.app.pet_width,self.app.pet_height=160,240
         self.app.pet_x,self.app.pet_y=100,100
-        self.app.live2d_size=lambda:(int(200*self.app.live2d_scale),int(300*self.app.live2d_scale))
+        self.app.renderer_size=lambda:(int(200*self.app.renderer_scale),int(300*self.app.renderer_scale))
         self.app.root=SimpleNamespace(winfo_screenwidth=lambda:1920,winfo_screenheight=lambda:1080)
         self.app.pet=SimpleNamespace(geometry=Mock())
-        self.app.live2d=None
+        self.app.renderer=None
         self.app.close_hub=lambda:None
         self.app.registry.add(Action('companion.greeting','companion','打招呼',lambda:None))
         self.app.registry.add(Action('companion.wave','companion','挥挥手',lambda:None))
@@ -75,6 +75,24 @@ class HubIntegrationTests(unittest.TestCase):
         self.qt.processEvents()
 
     def actions(self,name): return [m for m in self.sent if m['action']==name]
+
+    def test_motion_switches_round_trip(self):
+        page = self.window.page_widgets['settings']
+        self.assertTrue(page.motion_controls['actions'].isChecked())
+        page.motion_controls['actions'].click()
+        self.flush()
+        self.assertFalse(page.frequency.isEnabled())
+        self.assertTrue(page.motion_controls['responses'].isChecked())
+        page.motion_controls['actions'].click()
+        self.flush()
+        self.assertTrue(page.frequency.isEnabled())
+        page.frequency.activated.emit(page.frequency.findData('high'))
+        self.flush()
+        self.assertEqual(page.frequency.currentData(), 'high')
+        page.motion_controls['responses'].click()
+        self.flush()
+        self.assertEqual(self.store.get('pet.behavior'),
+                         {'actions': True, 'responses': False, 'frequency': 'high'})
 
     def test_favorite_drag_order_is_saved(self):
         from PySide6.QtWidgets import QListWidget, QDialogButtonBox
@@ -112,12 +130,10 @@ class HubIntegrationTests(unittest.TestCase):
         page=self.window.page_widgets['settings']
         texts=[b.text() for b in self.window.findChildren(QPushButton)]
         self.assertFalse(any('原设置' in t or '原形象' in t for t in texts))
-        self.assertTrue(page.image_options.isHidden())
-        self.app.live2d_mode=False
-        self.window.apply_snapshot(self.backend.snapshot())
-        self.assertFalse(page.image_options.isHidden())
-        self.assertIn('选择 PNG',texts)
-        self.assertIn('恢复默认外观',texts)
+        self.assertFalse(hasattr(page, 'image_options'))
+        self.assertNotIn('选择 PNG', texts)
+        self.assertNotIn('恢复默认外观', texts)
+        self.assertTrue(page.scale.isEnabled())
 
     def test_usage_has_current_controls_without_old_panel(self):
         from PySide6.QtWidgets import QPushButton
@@ -186,7 +202,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.actions('settings.scale')),1)
         self.flush()
         self.assertAlmostEqual(self.store.get('live2d.scale'),.81)
-        self.assertEqual(self.app.live2d_scale,.81)
+        self.assertEqual(self.app.renderer_scale,.81)
         self.app.pet.geometry.assert_called_once()
 
 if __name__=='__main__':unittest.main()

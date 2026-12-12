@@ -16,17 +16,11 @@
 ```
 
 ```python
-from tkinter import ttk
 
 class Plugin:
     def __init__(self, ctx):
         self.ctx = ctx
         ctx.add_action('示例菜单', lambda: ctx.notify('你好', '插件已运行'))
-
-    def build(self, notebook):
-        frame = ttk.Frame(notebook, padding=20)
-        notebook.add(frame, text='示例')
-        ttk.Label(frame, text='我的新功能').pack()
 
     def command(self, text):
         if text == '测试插件':
@@ -48,7 +42,7 @@ class Plugin:
 - `ctx.add_action(label, callback, action_id='插件ID.操作ID', category='productivity', enabled=lambda: True)`：注册共享操作。label 可以是返回当前名称的函数；按钮、右键、收藏和常用快捷键共享同一操作。category 为 companion / productivity / shortcuts / usage / settings；省略时使用内置插件分类，其他插件归入设置。稳定 ID 用于保存收藏，不能随版本随意改变。旧版两参数调用仍可使用。
 - `ctx.emit(event)`：触发角色事件，例如 click、success、reminder；动作与语言插件停用时不产生效果。
 - `ctx.notify(title, body, actions=None)`：气泡和持久通知记录；actions 是 `(按钮名, 无参数回调)` 列表。
-- `build(notebook)`：创建功能页。仅在面板首次创建时调用。
+
 - `refresh()`：面板打开时刷新。
 - `tick(now)`：每秒回调，now 为本机 datetime。请保持快速，不做阻塞网络请求。
 - `command(text)`：返回字符串表示已处理；返回 None 让下一个插件处理。

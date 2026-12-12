@@ -34,6 +34,13 @@ class BackendTests(unittest.TestCase):
             self.assertIsNone(failed['usage']['total'])
             self.assertIn('disk', failed['usage']['error'])
 
+    def test_motion_preferences_are_independent_and_validated(self):
+        self.backend.execute('settings.behavior', {'key':'responses','enabled':False})
+        self.backend.execute('settings.frequency', {'value':'low'})
+        with self.assertRaises(ValueError):
+            self.backend.execute('settings.frequency', {'value':'unknown'})
+        self.assertEqual(self.store.get('pet.behavior'), {'responses':False,'frequency':'low'})
+
     def test_todo_crud_completion_and_undo(self):
         self.backend.execute('todo.save', {'title': '喝水'})
         row = self.store.get('plugin.productivity.todos')[0]
@@ -141,21 +148,12 @@ class BackendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.backend.execute('legacy.open', {'page': 'settings'})
 
-    def test_image_preferences_validate_and_preserve_existing_data(self):
-        self.app.live2d_mode = False
-        self.backend.execute('settings.accent', {'color': '#123ABC'})
-        self.assertEqual(self.store.get('accent'), '#123ABC')
-        with self.assertRaises(ValueError):
-            self.backend.execute('settings.accent', {'color': 'invalid'})
+    def test_retired_skin_commands_do_not_overwrite_user_data(self):
         self.store.set('skin_path', 'existing.png')
-        with self.assertRaises(ValueError):
-            self.backend.execute('settings.skin', {'path': 'missing.png'})
+        for command in ('settings.skin', 'settings.accent'):
+            with self.assertRaises(ValueError):
+                self.backend.execute(command, {'path': None, 'color': '#123ABC'})
         self.assertEqual(self.store.get('skin_path'), 'existing.png')
-        self.backend.execute('settings.skin', {'path': None})
-        self.assertIsNone(self.store.get('skin_path'))
-        self.app.live2d_mode = True
-        with self.assertRaises(ValueError):
-            self.backend.execute('settings.skin', {'path': None})
 
     def test_validation_no_arbitrary_mutation(self):
         for command, payload in [('store.set', {'key': 'x'}), ('timer.start', {'minutes': float('nan')}), ('timer.start', {'minutes': True}), ('todo.toggle', {'id': 'missing', 'done': True}), ('settings.favorites', {'ids': [{}]}), ('settings.behavior', {'key': '__dict__', 'enabled': True}), ('usage.range', {'days': True})]:
@@ -164,16 +162,16 @@ class BackendTests(unittest.TestCase):
         self.assertIsNone(self.store.get('x'))
 
     def test_failed_scale_save_preserves_memory(self):
-        self.app.live2d_mode = True
-        self.app.live2d_scale = .8
+        self.app.renderer_mode = True
+        self.app.renderer_scale = .8
         self.app.pet_width, self.app.pet_height = 180, 250
         self.app.pet_x, self.app.pet_y = 100, 100
-        self.app.live2d_size = lambda: (200, 300)
+        self.app.renderer_size = lambda: (200, 300)
         self.app.root = SimpleNamespace(winfo_screenwidth=lambda: 1920, winfo_screenheight=lambda: 1080)
         with patch.object(self.store, 'write_batch', side_effect=OSError('disk full')):
             with self.assertRaises(OSError):
                 self.backend.execute('settings.scale', {'scale': 1.0})
-        self.assertEqual(self.app.live2d_scale, .8)
+        self.assertEqual(self.app.renderer_scale, .8)
         self.assertEqual((self.app.pet_width, self.app.pet_height), (180, 250))
 
     def test_system_errors_propagate_without_touching_os(self):
@@ -184,7 +182,7 @@ class BackendTests(unittest.TestCase):
             action.assert_called_once_with('lock')
 
     def test_self_pids_include_hub_not_external_apps(self):
-        self.app.live2d = SimpleNamespace(process=SimpleNamespace(pid=1111))
+        self.app.renderer = SimpleNamespace(process=SimpleNamespace(pid=1111))
         self.app.qt_hub_host = SimpleNamespace(process=SimpleNamespace(pid=2222))
         self.assertTrue({1111, 2222}.issubset(self.usage._self_pids()))
         self.assertNotIn(3333, self.usage._self_pids())
@@ -193,8 +191,8 @@ class BackendTests(unittest.TestCase):
 class HostTests(unittest.TestCase):
     def setUp(self):
         self.app = SimpleNamespace(root=Mock(), qt_hub_editing=True)
-        self.fallback = Mock()
-        self.host = QtHubHost(self.app, self.fallback)
+        self.report_error = Mock()
+        self.host = QtHubHost(self.app, self.report_error)
         self.host.backend = Mock()
         self.host.backend.execute.return_value = 'saved'
 
@@ -218,17 +216,20 @@ class HostTests(unittest.TestCase):
         self.assertFalse(response['ok'])
         self.assertEqual(response['error'], 'invalid')
 
-    def test_crash_recovers_legacy_once(self):
+    def test_crash_reports_once(self):
         self.host.process = Mock()
+        self.host.connection = Mock()
+        self.host.connection.poll.return_value = False
+        self.host.ready = True
         self.host.process.is_alive.return_value = False
         self.host.visible = True
         self.host.poll()
-        self.fallback.assert_called_once()
-        self.assertTrue(self.fallback.call_args.args[1])
+        self.report_error.assert_called_once()
+        self.assertTrue(self.report_error.call_args.args[1])
         self.assertTrue(self.host.closed)
         self.assertFalse(self.app.qt_hub_editing)
         self.host.poll()
-        self.fallback.assert_called_once()
+        self.report_error.assert_called_once()
 
     def test_repeated_show_reuses_child_and_refresh_throttles(self):
         self.host.process = Mock()

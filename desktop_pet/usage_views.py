@@ -15,7 +15,7 @@ def resolve_screen_entries(infos, overrides=None, self_pids=(), self_paths=()):
 
 def current_screen_entries(app):
     pids = {os.getpid()}
-    renderer = getattr(getattr(app, 'live2d', None), 'process', None)
+    renderer = getattr(getattr(app, 'renderer', None), 'process', None)
     if renderer and getattr(renderer, 'pid', None):
         pids.add(renderer.pid)
     hub = getattr(getattr(app, 'qt_hub_host', None), 'process', None)

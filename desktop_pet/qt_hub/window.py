@@ -1,5 +1,8 @@
 """Production Qt view: snapshots in, validated command requests out."""
 import json
+import re
+from PySide6.QtCore import QPropertyAnimation, QEasingCurve, QSettings
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QSizeGrip
 import time
 import uuid
 import weakref
@@ -18,49 +21,69 @@ from .productivity import FocusPage,ShortcutsPage
 PAGES=[('home','小屋首页','home'),('focus','专注与事项','clock'),('interaction','动作互动','heart'),
        ('shortcuts','快捷工具','tools'),('usage','时间回顾','chart'),('settings','设置','settings')]
 STYLE='''
-QWidget { color:#514363; font-size:14px; }
+QWidget { color:@ink; font-size:14px; }
 QWidget#cozyRoot, QStackedWidget, QScrollArea, QWidget#pageContent { background:transparent; }
 QLabel { background:transparent; }
-QLabel[role="title"] { font-size:25px; font-weight:700; color:#685283; }
-QLabel[role="heading"] { font-size:22px; font-weight:600; color:#5e477c; }
+QFrame#selection { background:@selected; border-radius:13px; }
+QPushButton[nav="true"]:hover:!checked { background:@soft; }
+QComboBox QAbstractItemView, QMenu { background:@card; selection-background-color:@selected; }
+QTableWidget::item { padding:3px; }
+QTableCornerButton::section { background:@soft; border:none; }
+QLabel[role="title"] { font-size:20px; font-weight:700; color:@ink; }
+QLabel[role="heading"] { font-size:22px; font-weight:600; color:@ink; }
 QLabel[role="cardTitle"] { font-size:17px; font-weight:600; }
-QLabel[role="eyebrow"] { font-size:13px; color:#8b75a5; }
-QLabel[role="muted"] { font-size:12px; color:#8b8196; }
-QLabel[role="timer"] { font-size:48px; font-weight:600; color:#70578c; }
-QLabel#sceneSpeech { background:rgba(255,251,248,235); padding:13px; border:1px solid #e9deed; border-radius:17px; color:#735985; }
-QFrame#cozyCard { background:rgba(255,255,255,218); border:1px solid #eae2ee; border-radius:17px; }
-QPushButton { background:#f3edf8; border:1px solid #e5d9ee; border-radius:11px; padding:7px 12px; }
-QPushButton:hover { background:#ece1f5; border-color:#c7b1de; }
-QPushButton:pressed { background:#dfcfed; }
-QPushButton:focus { border:2px solid #a98acb; }
-QPushButton:disabled { color:#aaa3b1; background:#f0edf2; border-color:#e9e4ec; }
-QPushButton[primary="true"] { color:white; background:#a184c5; border:1px solid #9677bc; font-weight:600; }
-QPushButton[primary="true"]:hover { background:#9071b5; }
-QPushButton[primary="true"]:disabled { background:#d7cce3; border-color:#d7cce3; }
+QLabel[role="eyebrow"] { font-size:13px; color:@muted; }
+QLabel[role="muted"] { font-size:12px; color:@muted; }
+QLabel[role="timer"] { font-size:48px; font-weight:600; color:@ink; }
+QLabel[role="hero"] { font-size:29px; font-weight:700; }
+QLabel[role="speech"] { font-size:16px; }
+QFrame#cozyCard { background:@card; border:1px solid @line; border-radius:17px; }
+QPushButton { background:@soft; border:1px solid @line; border-radius:11px; padding:7px 12px; }
+QPushButton:hover { background:@hover; border-color:@hover; }
+QPushButton:pressed { background:@selected; }
+QPushButton:focus { border:1px solid @accent; }
+QPushButton:disabled { color:@disabled; background:@soft; border-color:@line; }
+QPushButton[primary="true"] { color:white; background:@primary; border:1px solid @primary; font-weight:600; }
+QPushButton[primary="true"]:hover { background:@active; }
+QPushButton[primary="true"]:disabled { background:@disabled; border-color:@disabled; }
 QPushButton[nav="true"] { text-align:left; padding:12px 10px; border:1px solid transparent; background:transparent; }
-QPushButton[nav="true"]:checked { background:#eadef6; color:#765498; }
-QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QDateTimeEdit { background:#fffcfa; border:1px solid #ded2e8; border-radius:8px; padding:7px; selection-background-color:#c1a8df; min-height:20px; }
-QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus { border:2px solid #a98acb; }
+QPushButton[nav="true"][compact="true"] { text-align:center; padding:4px; }
+QPushButton[nav="true"]:checked { background:transparent; color:@accent; font-weight:600; }
+QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QDateTimeEdit { background:@field; border:1px solid @line; border-radius:8px; padding:7px; selection-background-color:@selected; min-height:20px; }
+QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus { border:2px solid @accent; }
 QComboBox::drop-down { border:0; width:20px; }
 QCheckBox { spacing:9px; padding:5px 1px; }
-QCheckBox::indicator { width:18px; height:18px; border-radius:5px; border:1px solid #b49acb; background:#fff; }
-QCheckBox::indicator:checked { background:#a184c5; border:2px solid #8461aa; }
-QCheckBox:disabled { color:#aaa3b1; }
-QSlider::groove:horizontal { height:6px; background:#e7ddee; border-radius:3px; }
-QSlider::handle:horizontal { width:18px; margin:-6px 0; border:2px solid #a184c5; border-radius:9px; background:#fff; }
-QProgressBar { border:none; border-radius:5px; background:#ede6f2; min-height:9px; }
-QProgressBar::chunk { background:#baa0d5; border-radius:5px; }
+QCheckBox::indicator { width:18px; height:18px; border-radius:5px; border:1px solid @disabled; background:@card; }
+QCheckBox::indicator:checked { background:@primary; border:2px solid @accent; }
+QCheckBox:disabled { color:@disabled; }
+QSlider::groove:horizontal { height:6px; background:@soft; border-radius:3px; }
+QSlider::handle:horizontal { width:18px; margin:-6px 0; border:2px solid @primary; border-radius:9px; background:@card; }
+QProgressBar { border:none; border-radius:5px; background:@soft; min-height:9px; }
+QProgressBar::chunk { background:@accent; border-radius:5px; }
 QScrollArea { border:none; }
 QScrollBar:vertical { background:transparent; width:8px; margin:3px 0; }
-QScrollBar::handle:vertical { background:#d4c5e2; border-radius:4px; min-height:28px; }
+QScrollBar::handle:vertical { background:@disabled; border-radius:4px; min-height:28px; }
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }
-QTableWidget,QListWidget { background:#fffdfb; border:1px solid #eae2ee; border-radius:10px; gridline-color:#eee6f2; }
-QHeaderView::section { background:#f6f0fa; padding:7px; border:none; color:#7e6398; }
-QTableWidget::item:selected,QListWidget::item:selected { background:#eadef6; color:#514363; }
-QDialog { background:#fffaf6; }
-QToolTip { background:#fffaf6; border:1px solid #d9c8e9; padding:6px; color:#514363; }
+QTableWidget,QListWidget { background:@card; border:1px solid @line; border-radius:10px; gridline-color:@line; }
+QHeaderView::section { background:@soft; padding:7px; border:none; color:@muted; }
+QTableWidget::item:selected,QListWidget::item:selected { background:@selected; color:@ink; }
+QDialog { background:@base; }
+QToolTip { background:@base; border:1px solid @line; padding:6px; color:@ink; }
 '''
+
+
+def theme_style(dark):
+    colors = {
+        'ink': ('#282641', '#efedff'), 'muted': ('#696681', '#b8b6d0'),
+        'accent': ('#604bb6', '#d1c6ff'), 'card': ('#ffffff', '#24263a'),
+        'line': ('#e6e4f2', '#393b52'), 'soft': ('#f2f0fd', '#34354e'),
+        'selected': ('#e6e1ff', '#48416e'), 'hover': ('#e9e4ff', '#454362'),
+        'disabled': ('#817f96', '#aaa8bf'), 'field': ('#fbfaff', '#1c1e30'),
+        'base': ('#f6f6fc', '#191b2a'), 'primary': ('#604bb6', '#7155bc'),
+        'active': ('#513d9f', '#8366cb')
+    }
+    return re.sub(r'@(\w+)', lambda match: colors[match[1]][int(dark)], STYLE)
 
 
 class HubWindow(QWidget):
@@ -69,7 +92,9 @@ class HubWindow(QWidget):
         self.snapshot={};self.pending={};self.pending_keys={};self.dialogs=[];self.drag_origin=None;self.last_editing=False;self.suspended_dialogs=[]
         self.setObjectName('cozyRoot');self.setWindowTitle('小汐的小屋');self.setWindowFlags(Qt.WindowType.Window|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowMinimizeButtonHint)
         self.setWindowIcon(QIcon(str(BASE/'assets/ui/app-icon.ico')))
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground);self.setStyleSheet(STYLE)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground);self.preferences = QSettings('XiaoXi', 'Hub')
+        self.dark = self.preferences.value('dark', False, type=bool) if not preview else False
+        self.setStyleSheet(theme_style(self.dark))
         self.setFont(QFont('Microsoft YaHei UI',10))
         screen=QApplication.primaryScreen().availableGeometry();self.resize(min(1120,screen.width()-24),min(790,screen.height()-24));self.setMinimumSize(min(680,screen.width()-24),min(460,screen.height()-24))
         self.move(screen.x()+(screen.width()-self.width())//2,screen.y()+(screen.height()-self.height())//2)
@@ -80,17 +105,35 @@ class HubWindow(QWidget):
         self.minimize_button=button('最小化','minimize');self.minimize_button.setToolTip('最小化到任务栏，点击任务栏图标恢复')
         self.minimize_button.clicked.connect(self.showMinimized);head.addWidget(self.minimize_button)
         close=button('收起','close');close.clicked.connect(self.close);head.addWidget(close);outer.addLayout(head)
-        body=QHBoxLayout();body.setSpacing(18);nav=QWidget();nav.setFixedWidth(156);nl=QVBoxLayout(nav);nl.setContentsMargins(0,7,0,0);nl.setSpacing(7)
+        body=QHBoxLayout();body.setSpacing(18);nav=QWidget();self.sidebar=nav;nav.setFixedWidth(156);nl=QVBoxLayout(nav);nl.setContentsMargins(0,7,0,0);nl.setSpacing(7)
         self.nav_group=QButtonGroup(self);self.nav_buttons={};self.page_names=[x[0] for x in PAGES]
         for index,(key,text,ico) in enumerate(PAGES):
             b=button(text,ico);b.setProperty('nav',True);b.setCheckable(True);b.setMinimumHeight(48);self.nav_group.addButton(b,index);self.nav_buttons[key]=b;nl.addWidget(b)
-        nl.addStretch();nl.addWidget(label('慢慢来，\n一件一件完成。','muted'));body.addWidget(nav)
+        nl.addStretch()
+        self.theme_button = button('浅色模式' if self.dark else '深色模式', 'spark')
+        self.theme_button.clicked.connect(self.toggle_theme)
+        nl.addWidget(self.theme_button)
+        body.addWidget(nav)
+        self.marker = QFrame(nav)
+        self.marker.setObjectName('selection')
+        self.marker.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.marker.lower()
+        self.slide = QPropertyAnimation(self.marker, b'geometry', self)
+        self.slide.setDuration(240)
+        self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.stack=QStackedWidget();self.page_widgets={};self.scrolls={}
         for key,cls in [('home',HomePage),('focus',FocusPage),('interaction',InteractionPage),('shortcuts',ShortcutsPage),('usage',UsagePage),('settings',SettingsPage)]:
             page=cls(self);page.setObjectName('pageContent');area=QScrollArea();area.setWidgetResizable(True);area.setWidget(page);area.setFrameShape(QFrame.Shape.NoFrame)
             self.page_widgets[key]=page;self.scrolls[key]=area;self.stack.addWidget(area)
         body.addWidget(self.stack,1);outer.addLayout(body,1)
-        self.status=label('正在连接桌宠…','muted');self.status.setMinimumHeight(24);outer.addWidget(self.status)
+        self.status=label('正在连接桌宠…','muted');self.status.setMinimumHeight(24)
+        corner = QHBoxLayout()
+        corner.addWidget(self.status, 1)
+        corner.addWidget(QSizeGrip(self))
+        outer.addLayout(corner)
+        self.fade = QPropertyAnimation(self, b'windowOpacity', self)
+        self.fade.setDuration(190)
+        self.fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.navigation_shortcuts=[]
         for index,page in enumerate(self.page_names,1):
             shortcut=QShortcut(QKeySequence(f'Ctrl+{index}'),self);shortcut.activated.connect(lambda key=page:self.select_page(key));self.navigation_shortcuts.append(shortcut)
@@ -99,8 +142,26 @@ class HubWindow(QWidget):
         self.watchdog=QTimer(self);self.watchdog.timeout.connect(self.check_pending);self.watchdog.start(1000)
         self.stack.setEnabled(preview)
 
+    def update_sidebar(self):
+        compact = self.width() < 830
+        self.sidebar.setFixedWidth(54 if compact else 156)
+        for key, text, _ in PAGES:
+            button = self.nav_buttons[key]
+            button.setToolTip(text)
+            button.setText('' if compact else text)
+            if button.property('compact') != compact:
+                button.setProperty('compact', compact)
+                button.style().unpolish(button)
+                button.style().polish(button)
+        theme = '浅色模式' if self.dark else '深色模式'
+        self.theme_button.setAccessibleName(theme)
+        self.theme_button.setToolTip(theme)
+        self.theme_button.setText('' if compact else theme)
+
     def resizeEvent(self,event):
+        self.update_sidebar()
         super().resizeEvent(event)
+        QTimer.singleShot(0, self, self.position_marker)
         # The scroll child's old minimum width must not prevent responsive stacking.
         available=max(0,event.size().width()-214)
         for columns in self.findChildren(CardColumns):
@@ -109,7 +170,42 @@ class HubWindow(QWidget):
     def select_page(self,page):
         aliases={'productivity':'focus','companion':'interaction','review':'usage'};page=aliases.get(page,page)
         if page not in self.page_widgets:return
-        self.stack.setCurrentIndex(self.page_names.index(page));self.nav_buttons[page].setChecked(True)
+        changed = self.stack.currentIndex() != self.page_names.index(page)
+        self.stack.setCurrentIndex(self.page_names.index(page))
+        self.nav_buttons[page].setChecked(True)
+        self.position_marker(changed and self.isVisible())
+        if changed and self.isVisible() and not self.preview:
+            area = self.scrolls[page]
+            effect = QGraphicsOpacityEffect(area)
+            area.setGraphicsEffect(effect)
+            transition = QPropertyAnimation(effect, b'opacity', effect)
+            transition.setDuration(210)
+            transition.setStartValue(.45)
+            transition.setEndValue(1.)
+            transition.setEasingCurve(QEasingCurve.Type.OutCubic)
+            transition.finished.connect(lambda: QTimer.singleShot(0, effect, lambda: area.setGraphicsEffect(None)))
+            transition.start()
+
+    def position_marker(self, animate=False):
+        target = self.nav_group.checkedButton()
+        if target is None:
+            return
+        self.slide.stop()
+        if animate:
+            self.slide.setStartValue(self.marker.geometry())
+            self.slide.setEndValue(target.geometry())
+            self.slide.start()
+        else:
+            self.marker.setGeometry(target.geometry())
+
+    def toggle_theme(self):
+        self.dark = not self.dark
+        self.update_sidebar()
+        if not self.preview:
+            self.preferences.setValue('dark', self.dark)
+        self.setStyleSheet(theme_style(self.dark))
+        self.update()
+        QTimer.singleShot(0, self, self.position_marker)
 
     def keep_dialog(self,dialog):
         self.dialogs.append(dialog)
@@ -164,7 +260,7 @@ class HubWindow(QWidget):
 
     def apply_snapshot(self,snapshot):
         if not isinstance(snapshot,dict) or snapshot.get('version',1)!=1:
-            self.toast('不兼容的界面数据，请使用原版小屋。',True);return
+            self.toast('界面数据版本不匹配，请检查安装文件后重启。',True);return
         self.snapshot=snapshot;self.stack.setEnabled(True)
         for page in self.page_widgets.values():page.update_snapshot(snapshot)
         self._lock_pending()
@@ -244,6 +340,12 @@ class HubWindow(QWidget):
 
     def showEvent(self,event):
         super().showEvent(event)
+        self.update_sidebar()
+        self.position_marker()
+        if not self.preview:
+            self.fade.setStartValue(.76)
+            self.fade.setEndValue(1.)
+            self.fade.start()
         for dialog in self.suspended_dialogs:
             if isValid(dialog):dialog.show()
         self.suspended_dialogs=[]
@@ -285,4 +387,4 @@ class HubWindow(QWidget):
         for i in range(8,0,-1):
             p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(91,66,112,max(1,12-i)))
             p.drawRoundedRect(QRectF(8-i/2,8-i/2,self.width()-16+i,self.height()-16+i),24,24)
-        p.setPen(QColor('#d8c8e6'));p.setBrush(QColor('#fffaf6'));p.drawRoundedRect(QRectF(8,8,self.width()-16,self.height()-16),22,22);p.end()
+        p.setPen(QColor('#393b52' if self.dark else '#e3dff3'));p.setBrush(QColor('#191b2a' if self.dark else '#f6f6fc'));p.drawRoundedRect(QRectF(8,8,self.width()-16,self.height()-16),22,22);p.end()

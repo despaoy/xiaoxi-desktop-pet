@@ -11,9 +11,5 @@ build/
 .runtime-live2d/
 .build-tools/
 assets/characters/
-review/live2d/vendor/
-review/live2d/silver-v26-diagnostic/
-review/*.png
-review/*.json
 repo/
 *.log

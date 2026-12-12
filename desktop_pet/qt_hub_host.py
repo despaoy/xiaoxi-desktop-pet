@@ -201,7 +201,7 @@ class QtHubHost:
             self.last_snapshot = now
         except Exception:
             logging.exception('Qt hub snapshot failed')
-            self.send({'event': 'result', 'id': 'snapshot', 'ok': False, 'error': '数据读取失败，请打开兼容面板检查；当前显示内容可能已过期。'})
+            self.send({'event': 'result', 'id': 'snapshot', 'ok': False, 'error': '数据读取失败，当前内容可能已过期。请重试并查看 app.log。'})
 
     def handle(self, message):
         if not isinstance(message, dict):
@@ -242,17 +242,22 @@ class QtHubHost:
         try:
             if self.writer_error:
                 raise RuntimeError(self.writer_error)
-            if self.process is None or not self.process.is_alive():
-                raise RuntimeError('新版小屋进程已退出')
             if not self.ready and time.monotonic() - self.started_at > 12:
-                raise RuntimeError('新版小屋启动超时')
+                raise RuntimeError('小屋启动超时')
+            if self.connection is None:
+                raise RuntimeError('小屋连接中断')
             for _ in range(40):
                 if not self.connection.poll():
                     break
-                self.handle(self.connection.recv())
+                try:
+                    self.handle(self.connection.recv())
+                except EOFError as exc:
+                    raise RuntimeError('小屋进程已断开连接') from exc
+            if self.process is None or not self.process.is_alive():
+                raise RuntimeError("小屋进程已退出")
             self.refresh()
         except Exception as exc:
-            logging.exception('Qt hub unavailable; using compatible UI')
+            logging.exception('Qt hub unavailable')
             was_visible = self.visible
             self.close()
             self.on_failure(str(exc), was_visible)

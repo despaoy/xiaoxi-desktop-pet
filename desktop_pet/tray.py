@@ -1,4 +1,4 @@
-"""Native Windows tray icon, independent from the Live2D renderer."""
+"""Native Windows tray icon, independent from the WebP renderer."""
 import queue
 
 import pystray

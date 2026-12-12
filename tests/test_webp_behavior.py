@@ -18,7 +18,7 @@ BASE = Path(__file__).resolve().parent.parent
 class BehaviorTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is needed for pure renderer tests')
     def test_javascript_behavior_suite(self):
-        result = subprocess.run(['node', '--test', str(BASE/'tests/js/behavior-controller.test.js')],
+        result = subprocess.run(['node', '--test', str(BASE/'tests/js/webp-player.test.js')],
                                 cwd=BASE, capture_output=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -29,7 +29,7 @@ class BehaviorTests(unittest.TestCase):
         app.root = SimpleNamespace(focus_get=lambda: SimpleNamespace(winfo_class=lambda: 'TEntry'))
         app.focused = False
         app.pet_hidden = True
-        app.live2d_scale = .8
+        app.renderer_scale = .8
         app.bubble = object()
         app.queue = []
         app.dialogue = SimpleNamespace(data={'actions': {'greeting': ['你好呀。']}})
@@ -37,7 +37,7 @@ class BehaviorTests(unittest.TestCase):
 
     def test_context_includes_quiet_flags_but_no_input_text(self):
         app = self.app()
-        state = app.live2d_context()
+        state = app.renderer_context()
         self.assertTrue(state['editing'])
         self.assertTrue(state['dnd'])
         self.assertTrue(state['notificationBusy'])
@@ -48,20 +48,25 @@ class BehaviorTests(unittest.TestCase):
                                     'speechEnabled', 'notificationBusy', 'editing', 'actionLines'})
         app.root = SimpleNamespace(focus_get=lambda: None)
         app.bubble = None
-        self.assertFalse(app.live2d_context()['editing'])
-        self.assertFalse(app.live2d_context()['notificationBusy'])
+        self.assertFalse(app.renderer_context()['editing'])
+        self.assertFalse(app.renderer_context()['notificationBusy'])
         app.queue.append(('到时间了', '测试', None))
-        self.assertTrue(app.live2d_context()['notificationBusy'])
+        self.assertTrue(app.renderer_context()['notificationBusy'])
 
     def test_explicit_actions_forward_current_preferences_before_playing(self):
         app = self.app()
-        app.live2d = SimpleNamespace(ready=True, state=Mock())
+        app.renderer = SimpleNamespace(ready=True, state=Mock())
         plugin = Plugin(SimpleNamespace(app=app, add_action=Mock()))
         app.set_pet_hidden = Mock()
         plugin.show_idle()
         app.set_pet_hidden.assert_called_once_with(False)
-        plugin.ctx.add_action.assert_called_once()
-        self.assertEqual(plugin.ctx.add_action.call_args.kwargs['action_id'], 'companion.idle')
+        actions = {call.kwargs['action_id']: call.args[1] for call in plugin.ctx.add_action.call_args_list}
+        for name in ('idle', 'nod', 'wave', 'think'):
+            actions['companion.' + name]()
+            app.renderer.state.assert_called_with(clip=name)
+        app.renderer.ready = False
+        actions['companion.wave']()
+        self.assertEqual(app.renderer.pending_clip, 'wave')
 
     def test_old_language_packs_remain_valid_and_action_lines_validate(self):
         data = json.loads((BASE/'assets/language/zh-CN.json').read_text(encoding='utf-8'))
@@ -77,7 +82,7 @@ class BehaviorTests(unittest.TestCase):
                     Dialogue(path)
 
     def test_desktop_uses_idle_animation(self):
-        page = (BASE/'review/live2d/idle.html').read_text(encoding='utf8')
+        page = (BASE/'assets/character/idle.html').read_text(encoding='utf8')
         spec = (BASE/'XiaoXi.spec').read_text(encoding='utf8')
         self.assertIn('idle-clean.webp', page)
         self.assertIn('idle-clean.webp', spec)

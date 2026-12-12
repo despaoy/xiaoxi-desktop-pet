@@ -12,7 +12,7 @@ if (-not $Python) {
 if (-not $Python) { throw '找不到 Python；请使用 -Python 指定构建用解释器。' }
 $tools = Join-Path $root '.build-tools'
 foreach ($required in @('.build-tools\PyInstaller', '.runtime-live2d\PySide6', '.runtime\PIL',
-                         'review\live2d\idle.html', 'review\live2d\idle-clean.webp')) {
+                         'assets\character\idle.html', 'assets\character\idle-clean.webp')) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $required))) {
         throw "缺少构建资源：$required。请参阅 RESOURCES.md。"
     }

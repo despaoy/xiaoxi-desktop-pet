@@ -18,8 +18,8 @@ Child lifecycle: `{event: "ready"}`, `{event: "error", error: string}`.
 Request IDs are deduplicated in the host (last 256). Requests are bounded to
 64 KiB. All domain operations execute on the Tk thread. A bounded background
 writer prevents a blocked child from hanging Tk. Startup timeout is 12 seconds;
-missing PySide6, child failure, disconnect or backpressure returns to the old
-fully functional Tk hub. Explicit exit stops the child before closing SQLite.
+missing PySide6, process failure or IPC errors trigger an error dialog and a log entry.
+The next open request starts a fresh Qt process. Explicit exit stops the child before closing SQLite.
 
 ## Allowlist and payloads
 
@@ -40,15 +40,16 @@ fully functional Tk hub. Explicit exit stops the child before closing SQLite.
   `usage.limit`: `{id,minutes}`; `usage.break`: `{minutes}` (0–1440, zero off).
 - `settings.focused`, `settings.dnd`, `settings.speech`,
   `settings.favorite_hotkeys`, `settings.startup`: `{enabled:bool}`.
-- `settings.behavior`: `{key,enabled:bool}`; key is breathe/blink/wings/hair/mouth/actions.
+- `settings.behavior`: `{key,enabled:bool}`; key is actions or responses.
+- `settings.frequency`: low, normal or high.
 - `settings.visible`: `{visible:bool}`; `settings.scale`: `{scale}` (0.5–1.25,
-  Live2D only); `settings.favorites`: `{ids}` (up to four unique registered IDs);
+  WebP renderer only); `settings.favorites`: `{ids}` (up to four unique registered IDs);
   `settings.double_click`: `{id}` (registered companion action).
 - `plugin.enabled`: `{id,enabled:bool}`; applies on restart, does not hot unload.
 - `language.save`: `{kind,key,lines}`; kind is events/actions and key must exist.
   `language.preview`: `{kind,key}`. Writes only the user-data override atomically.
 - `command.run`: `{text}` invokes the existing local command parser, not a shell.
-- `legacy.open`: `{page}` (companion/productivity/shortcuts/usage/settings).
+
 - `data.open`, `plugins.open`, `app.exit`, `window.close`: `{}`.
 - `window.editing`: `{editing:bool}` transient focus state only, no keystrokes.
 
@@ -65,13 +66,11 @@ Actions have id/title/category/enabled. Usage has days/enabled/total/daily,
 records `{id,display,category,seconds,limit}`, categories `{name,seconds}`,
 category_choices `{id,label}`, break_minutes, error. Errors have total null,
 not fake zero. Settings include behavior/speech/pet_visible/scale/double_click,
-favorite_hotkeys/startup/live2d_mode/hotkey_registered. Plugin records preserve
+favorite_hotkeys/startup/renderer_mode/hotkey_registered. Plugin records preserve
 runtime status separately from configured enabled state. Summary counts planned
 focus minutes and today's completed todos. Language maps event/action keys to
 line arrays. History retains the existing notification records.
 
 Visible snapshots refresh at most once a second except after an explicit
 command/show. Qt process PID is excluded from usage tracking. Editing focus
-suppresses ambient interactions. Legacy settings remain available for PNG
-import/reset, accents, permissions/detail views and other specialized editors;
-this is a compatible migration, not removal of the legacy implementation.
+suppresses ambient interactions.

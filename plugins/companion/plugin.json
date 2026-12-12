@@ -1,1 +1,1 @@
-{"id": "companion", "name": "桌宠待机", "version": "0.1.0-review", "api_version": 1, "entry": "plugin.py", "description": "显示小汐的 AI 待机动画", "permissions": ["本地角色素材"]}
+{"id": "companion", "name": "动作与互动", "version": "0.1.0-review", "api_version": 1, "entry": "plugin.py", "description": "小汐的待机、点头、招手与思考", "permissions": ["本地角色素材"]}

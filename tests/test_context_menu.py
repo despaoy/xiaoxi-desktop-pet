@@ -14,7 +14,7 @@ from desktop_pet.storage import Store
 
 class GeometryTests(unittest.TestCase):
     def test_live_qt_bounds_override_logical_saved_coordinates(self):
-        app = SimpleNamespace(live2d_window_id=123, pet_x=1410, pet_y=605,
+        app = SimpleNamespace(renderer_window_id=123, pet_x=1410, pet_y=605,
                               pet_width=350, pet_height=420)
         physical = ((2115, 907, 2640, 1537), (0, 0, 2880, 1560))
         with patch('desktop_pet.menu.native_window_bounds', return_value=physical) as bounds:
