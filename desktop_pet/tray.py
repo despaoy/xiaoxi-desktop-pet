@@ -12,8 +12,9 @@ class Tray:
         self.app = app
         self.actions = queue.Queue()
         image = Image.open(app.resource('assets/ui/app-icon.png')).convert('RGBA')
+        image.thumbnail((64, 64), Image.Resampling.LANCZOS)
         self.icon = pystray.Icon(
-            'XiaoXi', image, '小汐桌宠',
+            'XiaoXi', image, '小汐桌宠 · 点击打开功能小屋',
             pystray.Menu(
                 pystray.MenuItem(
                     lambda item: '显示角色' if app.pet_hidden else '隐藏角色（后台运行）',
@@ -44,8 +45,8 @@ class Tray:
         except Exception:
             pass
         try:
-            self.icon.title = ('小汐桌宠 · 后台运行' if self.app.pet_hidden
-                               else '小汐桌宠')
+            self.icon.title = ('小汐桌宠 · 后台运行 · 点击打开小屋' if self.app.pet_hidden
+                               else '小汐桌宠 · 正在陪伴 · 点击打开小屋')
             self.icon.update_menu()
         except Exception:
             pass

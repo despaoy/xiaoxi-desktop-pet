@@ -1,6 +1,8 @@
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk, messagebox
+from desktop_pet.graphics import rounded_rect
+from desktop_pet.responsive import AdaptiveCanvas
 
 BG = '#F5F6F1'
 UI_FONT = 'Microsoft YaHei UI'
@@ -82,7 +84,7 @@ def draw_icon(canvas, x, y, name, size=18, color=ACCENT):
         line([10, 1, 12, 8, 19, 10, 12, 12, 10, 19, 8, 12, 1, 10, 8, 8, 10, 1])
 
 
-class RoundedButton(tk.Canvas):
+class RoundedButton(AdaptiveCanvas):
     """Small rounded button with mouse, keyboard, disabled and focus states."""
     def __init__(self, parent, text, command, primary=False, quiet=False):
         self.text, self.command = text, command
@@ -141,7 +143,7 @@ class RoundedButton(tk.Canvas):
                 setattr(self, attribute, kwargs.pop(key))
                 redraw = True
         if redraw:
-            kwargs.setdefault('width', self._button_font.measure(self.text) + 28)
+            kwargs.setdefault('width', self._button_font.measure(self.text) + 28 * self.density)
             kwargs['takefocus'] = self.state != 'disabled'
             kwargs['cursor'] = 'arrow' if self.state == 'disabled' else 'hand2'
         result = super().configure(**kwargs) if kwargs else None
@@ -158,26 +160,33 @@ class RoundedButton(tk.Canvas):
 
     __getitem__ = cget
 
+    def set_density(self, scale):
+        if self.density == scale:
+            return
+        self.density = scale
+        self._button_font.configure(size=round(9 * scale))
+        self.configure(width=round(self._button_font.measure(self.text) + 28 * scale),
+                       height=round(max(34 * scale, self._button_font.metrics('linespace') + 14 * scale)))
+        self._draw()
+
     def _draw(self):
         self.delete('all')
         width = max(2, self.winfo_width())
         height = max(2, self.winfo_height())
         if width <= 2:
             width, height = int(super().cget('width')), int(super().cget('height'))
+        width, height = width / self.density, height / self.density
         disabled = self.state == 'disabled'
         fill = (BORDER if disabled else '#406555' if self.hover else ACCENT) if self.primary else (
             HOVER if self.hover and not disabled else self.cget('bg') if self.quiet else SOFT)
         def rounded(inset, color):
             radius = min(12, (height - inset * 2) / 2)
             x1, y1, x2, y2 = inset, inset, width - inset, height - inset
-            self.create_polygon(x1 + radius, y1, x2 - radius, y1, x2, y1,
-                x2, y1 + radius, x2, y2 - radius, x2, y2, x2 - radius, y2,
-                x1 + radius, y2, x1, y2, x1, y2 - radius, x1, y1 + radius,
-                x1, y1, smooth=True, fill=color, outline='')
+            rounded_rect(self, x1, y1, x2, y2, radius, color)
         rounded(1, INK if self.focused and not disabled else fill)
         rounded(3, fill)
         self.create_text(width / 2, height / 2,
-                         text=fit_text(self.text, self._button_font.measure, width - 20),
+                         text=fit_text(self.text, lambda text: self._button_font.measure(text) / self.density, width - 20),
                          font=self._button_font, fill=MUTED if disabled else self.foreground)
 
 

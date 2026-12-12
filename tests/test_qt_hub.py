@@ -76,6 +76,62 @@ class HubIntegrationTests(unittest.TestCase):
 
     def actions(self,name): return [m for m in self.sent if m['action']==name]
 
+    def test_favorite_drag_order_is_saved(self):
+        from PySide6.QtWidgets import QListWidget, QDialogButtonBox
+        self.store.set('navigation.favorites',['shortcuts.lock','companion.greeting'])
+        self.window.apply_snapshot(self.backend.snapshot());self.window.edit_favorites()
+        dialog=self.window.dialogs[-1];box=dialog.findChild(QListWidget)
+        self.assertEqual(box.item(0).data(Qt.ItemDataRole.UserRole),'shortcuts.lock')
+        box.insertItem(1,box.takeItem(0))
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Save).click();self.flush()
+        self.assertEqual(self.store.get('navigation.favorites'),['companion.greeting','shortcuts.lock'])
+
+    def test_failed_inline_todo_toggle_restores_checkbox(self):
+        self.backend.execute('todo.save',{'title':'保持真实状态'})
+        self.window.apply_snapshot(self.backend.snapshot());page=self.window.page_widgets['focus']
+        page.todo_table.item(0,1).setCheckState(Qt.CheckState.Checked)
+        message=self.requests.pop()
+        self.window.apply_result({'id':message['id'],'ok':False,'error':'保存失败','snapshot':self.backend.snapshot()})
+        self.assertEqual(page.todo_table.item(0,1).checkState(),Qt.CheckState.Unchecked)
+
+    def test_minimize_keeps_window_and_timer_then_restore_preserves_page(self):
+        self.backend.execute('timer.start', {'minutes':25})
+        self.window.apply_snapshot(self.backend.snapshot())
+        self.window.select_page('settings');self.window.show();self.qt.processEvents()
+        self.window.minimize_button.click();self.qt.processEvents()
+        self.assertTrue(self.window.isMinimized())
+        self.assertTrue(self.window.isVisible())
+        self.assertFalse(self.actions('window.close'))
+        self.assertIsNotNone(self.productivity.timer.current)
+        self.window.restore();self.qt.processEvents()
+        self.assertFalse(self.window.isMinimized())
+        self.assertEqual(self.window.stack.currentWidget(),self.window.scrolls['settings'])
+
+    def test_settings_contains_appearance_without_retired_entry(self):
+        from PySide6.QtWidgets import QPushButton
+        page=self.window.page_widgets['settings']
+        texts=[b.text() for b in self.window.findChildren(QPushButton)]
+        self.assertFalse(any('原设置' in t or '原形象' in t for t in texts))
+        self.assertTrue(page.image_options.isHidden())
+        self.app.live2d_mode=False
+        self.window.apply_snapshot(self.backend.snapshot())
+        self.assertFalse(page.image_options.isHidden())
+        self.assertIn('选择 PNG',texts)
+        self.assertIn('恢复默认外观',texts)
+
+    def test_usage_has_current_controls_without_old_panel(self):
+        from PySide6.QtWidgets import QPushButton
+        page=self.window.page_widgets['usage']
+        self.assertFalse(any('原统计' in b.text() for b in page.findChildren(QPushButton)))
+        page.scope.setCurrentIndex(page.scope.findData('screen'))
+        page.scope.activated.emit(page.scope.currentIndex())
+        self.flush()
+        self.assertEqual(self.store.get('usage.view'),'screen')
+        page.scope.setCurrentIndex(page.scope.findData('all'))
+        page.scope.activated.emit(page.scope.currentIndex())
+        self.flush()
+        self.assertEqual(self.store.get('usage.view'),'all')
+
     def test_editor_save_persists_and_poll_preserves_draft(self):
         page=self.window.page_widgets['focus']
         page._todo_editor(create=True)
@@ -120,7 +176,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertNotIn('shortcuts.lock',[combo.itemData(i) for i in range(combo.count())])
 
     def test_slider_keyboard_commits_to_real_backend(self):
-        page=self.window.page_widgets['interaction'];slider=page.scale
+        page=self.window.page_widgets['settings'];slider=page.scale
         self.assertTrue(slider.isEnabled());self.assertEqual(slider.value(),80)
         QTest.keyClick(slider,Qt.Key.Key_Right)
         # Timer debounce protects keyboard-driven value from polling overwrites.

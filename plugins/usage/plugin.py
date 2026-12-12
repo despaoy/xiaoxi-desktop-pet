@@ -5,6 +5,7 @@ import time
 from tkinter import ttk, simpledialog, messagebox
 from desktop_pet import apps, platform_win
 from desktop_pet.ui import heading, table, buttons, duration
+from desktop_pet.usage_views import current_screen_entries, screen_records
 
 
 def split_interval(start, end):
@@ -93,7 +94,7 @@ class Plugin:
             limit = limits.get(record.id, 0)
             if limit > 0 and record.seconds >= limit * 60 and key not in self.alerted:
                 self.alerted.add(key)
-                self.ctx.notify('应用使用提醒', f'{record.display} 今日已使用 {duration(record.seconds)}。')
+                self.ctx.notify('应用使用提醒', f'{record.display} 今日已使用 {int(record.seconds // 60)} 分钟。')
         if mono - self.last_refresh > 5:
             self.refresh()
             self.last_refresh = mono
@@ -116,16 +117,24 @@ class Plugin:
         self.period.set('今天')
         self.period.pack(side='left')
         self.period.bind('<<ComboboxSelected>>', lambda e: self.refresh())
+        self.scope = ttk.Combobox(row, values=['屏幕上的应用', '全部记录'], state='readonly', width=18)
+        self.scope.set('屏幕上的应用' if self.ctx.app.store.get('usage.view', 'screen') == 'screen' else '全部记录')
+        self.scope.pack(side='left', padx=10)
+        self.scope.bind('<<ComboboxSelected>>', self.change_scope)
         self.tree = table(self.frame, ['应用', '分类', '使用时长', '每日限时'], [250, 100, 140, 120])
         buttons(self.frame, [('打开图表', self.ctx.app.show_usage_dashboard), ('设置分类', self.category), ('设置每日限时', self.limit), ('连续使用提醒', self.break_setting), ('暂停/恢复统计', self.toggle)])
         self.trend = ttk.Label(self.frame, style='Muted.TLabel', wraplength=710)
         self.trend.pack(anchor='w', pady=8)
         self.refresh()
 
+    def change_scope(self, event=None):
+        self.ctx.app.store.set('usage.view', 'screen' if self.scope.get() == '屏幕上的应用' else 'all')
+        self.refresh()
+
     def selected(self):
         selection = self.tree.selection()
         if not selection:
-            messagebox.showinfo('选择应用', '请先在列表中选择一个应用。', parent=self.frame)
+            messagebox.showinfo('选择应用', '请先在列表中选择一个应用。', parent=self.ctx.parent)
             return None
         display = self.tree.item(selection[0])['values'][0]
         for record in self.current_records:
@@ -138,7 +147,7 @@ class Plugin:
         if record:
             value = simpledialog.askstring(
                 '应用分类', '输入分类：开发 / 浏览 / AI / 娱乐 / 系统 / 其他',
-                initialvalue=record.label, parent=self.frame)
+                initialvalue=record.label, parent=self.ctx.parent)
             if value:
                 categories = self.ctx.get('categories', {})
                 categories[record.id] = value.strip()
@@ -149,7 +158,7 @@ class Plugin:
     def limit(self):
         record = self.selected()
         if record:
-            minutes = simpledialog.askinteger('每日限时', '累计多少分钟提醒？0 表示关闭（提醒不会强制退出应用）', minvalue=0, maxvalue=1440, parent=self.frame)
+            minutes = simpledialog.askinteger('每日限时', '累计多少分钟提醒？0 表示关闭（提醒不会强制退出应用）', minvalue=0, maxvalue=1440, parent=self.ctx.parent)
             if minutes is not None:
                 limits = self.ctx.get('limits', {})
                 limits[record.id] = minutes
@@ -159,7 +168,7 @@ class Plugin:
                 self.refresh()
 
     def break_setting(self):
-        value = simpledialog.askinteger('连续使用提醒', '连续使用多少分钟后提醒？0 表示关闭', initialvalue=self.ctx.get('break_minutes', 50), minvalue=0, maxvalue=1440, parent=self.frame)
+        value = simpledialog.askinteger('连续使用提醒', '连续使用多少分钟后提醒？0 表示关闭', initialvalue=self.ctx.get('break_minutes', 50), minvalue=0, maxvalue=1440, parent=self.ctx.parent)
         if value is not None:
             self.ctx.set('break_minutes', value)
             self.continuous = 0
@@ -169,16 +178,25 @@ class Plugin:
         self.refresh()
 
     def refresh(self):
+        page = getattr(self, 'page', None)
+        if page is not None and page.winfo_exists():
+            page.refresh()
+            return
         if self.frame is None or not self.frame.winfo_exists():
             return
+        self.scope.set('屏幕上的应用' if self.ctx.app.store.get('usage.view', 'screen') == 'screen' else '全部记录')
         days = {'今天':1, '最近7天':7, '最近30天':30}[self.period.get()]
         totals = {}
         daily = []
         selected_id = self._selected_id()
         limits = self._limits_by_id()
+        screen = self.scope.get() == '屏幕上的应用'
+        entries = current_screen_entries(self.ctx.app) if screen else []
         for offset in range(days):
             day = (datetime.now()-timedelta(days=offset)).date().isoformat()
             records = self.ctx.app.store.usage_records(day)
+            if screen:
+                records = screen_records(records, entries)
             daily.append(f'{day[5:]} {duration(sum(record.seconds for record in records))}')
             for record in records:
                 item = totals.setdefault(record.id, {
@@ -199,7 +217,7 @@ class Plugin:
             if app_id == selected_id:
                 self.tree.selection_set(row)
         total = sum(item['seconds'] for item in totals.values())
-        self.summary.config(text=f'{self.period.get()} · {duration(total)}  |  ' +
+        self.summary.config(text=f'{self.scope.get()} · {self.period.get()} · {duration(total)}  |  ' +
                                 ('正在统计' if self.ctx.get('enabled', True) else '已暂停'))
         categories = '  ·  '.join(
             f'{label} {seconds / total:.0%}' for label, seconds in category_totals.items()

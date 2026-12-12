@@ -1,32 +1,84 @@
-﻿param(
-    [string]$Python = ''
-)
+﻿param([string]$Python = '')
 $ErrorActionPreference = 'Stop'
-if (-not $Python) {
-    $Python = (Get-Command python -ErrorAction SilentlyContinue).Source
-}
-if (-not $Python) {
-    throw '找不到 python。可传入 -Python "C:\path\python.exe"。'
-}
 $root = $PSScriptRoot
-$tools = Join-Path $root '.build-tools'
-if (-not (Test-Path -LiteralPath (Join-Path $tools 'PyInstaller'))) {
-    throw '缺少 PyInstaller。请先运行：python -m pip install --target .build-tools pyinstaller'
+if (-not $Python) {
+    $candidates = @(
+        (Join-Path $root '.venv\Scripts\python.exe'),
+        (Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe')
+    )
+    $Python = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $Python) { $Python = (Get-Command python -ErrorAction SilentlyContinue).Source }
 }
-$env:PYTHONPATH = $tools
+if (-not $Python) { throw '找不到 Python；请使用 -Python 指定构建用解释器。' }
+$tools = Join-Path $root '.build-tools'
+foreach ($required in @('.build-tools\PyInstaller', '.runtime-live2d\PySide6', '.runtime\PIL',
+                         'review\live2d\idle.html', 'review\live2d\idle-clean.webp')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $root $required))) {
+        throw "缺少构建资源：$required。请参阅 RESOURCES.md。"
+    }
+}
+$savedPath = $env:PYTHONPATH
+$savedUtf8 = $env:PYTHONUTF8
+$savedExecutablePath = $env:PATH
+$env:PATH = @((Split-Path $Python), (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot) -join ';'
+$env:PYTHONPATH = @($tools, (Join-Path $root '.runtime-live2d'), (Join-Path $root '.runtime')) -join ';'
+$env:PYTHONUTF8 = '1'
+function Assert-ProjectPath([string]$Path) {
+    $absolute = [IO.Path]::GetFullPath($Path)
+    $boundary = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+    if (-not $absolute.StartsWith($boundary, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "构建路径不在项目目录内：$absolute"
+    }
+    return $absolute
+}
 Push-Location $root
 try {
-    $dist = Join-Path $root 'dist\XiaoXi'
-    # Refuse to replace an output folder that has been used as a personal app.
-    & $Python tools/release_safety.py $dist
-    if ($LASTEXITCODE -ne 0) { throw '发布检查失败：请先备份旧输出，再使用干净的构建目录。' }
-    & $Python -m PyInstaller --noconfirm --clean XiaoXi.spec
-    if ($LASTEXITCODE -ne 0) { throw "PyInstaller 构建失败（exit $LASTEXITCODE）" }
-    # Runtime creates its own empty database on first launch; never copy data/.
-    & $Python tools/release_safety.py $dist --require-output
-    if ($LASTEXITCODE -ne 0) { throw '发布检查失败：产物包含本地数据，不可分发。' }
-    Write-Host "构建完成：$dist\XiaoXi.exe"
-    Write-Host '运行 .\install-desktop.ps1 创建桌面快捷方式。'
+    $version = & $Python -c 'import sys; print(str(sys.version_info.major)+chr(46)+str(sys.version_info.minor))'
+    if ($LASTEXITCODE -ne 0 -or $version -ne '3.12') {
+        throw '当前本地运行库为 Python 3.12 构建，请用 -Python 指定 Python 3.12。'
+    }
+    $staging = Assert-ProjectPath (Join-Path $root 'build\package')
+    $package = Assert-ProjectPath (Join-Path $staging 'XiaoXi')
+    & $Python tools/release_safety.py $package
+    if ($LASTEXITCODE -ne 0) { throw '构建暂存目录含个人数据或链接；请保留备份后选择干净目录。' }
+    & $Python -m PyInstaller --noconfirm --clean --distpath $staging --workpath (Join-Path $root 'build\pyinstaller') XiaoXi.spec
+    if ($LASTEXITCODE -ne 0) { throw "打包失败（exit $LASTEXITCODE），当前应用保持可用。" }
+    $package = Assert-ProjectPath (Join-Path $staging 'XiaoXi')
+    & $Python tools/release_safety.py $package --require-output
+    if ($LASTEXITCODE -ne 0) { throw '新包发布检查失败，当前安装与个人数据保持原状。' }
+    $target = Assert-ProjectPath (Join-Path $root 'dist\XiaoXi')
+    $newExe = Join-Path $package 'XiaoXi.exe'
+    if (-not (Test-Path -LiteralPath $newExe)) { throw '构建没有生成 XiaoXi.exe。' }
+    $report = Join-Path $root 'build\runtime-check.json'
+    $check = Start-Process -FilePath $newExe -ArgumentList @('--check-runtime', ('"' + $report + '"')) -WindowStyle Hidden -PassThru
+    if (-not $check.WaitForExit(20000)) { throw '新包运行库检查超时，当前应用保持可用。' }
+    if ($check.ExitCode -ne 0) { throw ('新包运行库检查失败，请查看：' + $report) }
+    Start-Process -FilePath $newExe -ArgumentList '--quit' -WindowStyle Hidden -Wait
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $oldExe = Join-Path $target 'XiaoXi.exe'
+    do {
+        $running = @(Get-Process -Name XiaoXi -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $oldExe })
+        if ($running.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($running.Count -gt 0) { throw '小汐尚未退出，请从托盘退出后再次更新。新包已保留在 build\package。' }
+    New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist') | Out-Null
+    $backup = $null
+    if (Test-Path -LiteralPath $target) {
+        $backup = Assert-ProjectPath (Join-Path $root ('dist\previous\XiaoXi-' + (Get-Date -Format 'yyyyMMdd-HHmmss')))
+        New-Item -ItemType Directory -Force -Path (Split-Path $backup) | Out-Null
+        Move-Item -LiteralPath $target -Destination $backup
+    }
+    try { Move-Item -LiteralPath $package -Destination $target }
+    catch {
+        if ($backup -and -not (Test-Path -LiteralPath $target)) { Move-Item -LiteralPath $backup -Destination $target }
+        throw
+    }
+    Write-Host "构建完成：$target\XiaoXi.exe"
+    Write-Host '个人记录存放于 %LOCALAPPDATA%\XiaoXi\data，更新应用不会覆盖记录。'
 } finally {
     Pop-Location
+    $env:PYTHONPATH = $savedPath
+    $env:PYTHONUTF8 = $savedUtf8
+    $env:PATH = $savedExecutablePath
 }

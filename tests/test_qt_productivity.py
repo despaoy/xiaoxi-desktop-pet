@@ -53,14 +53,37 @@ class ProductivityTests(unittest.TestCase):
         self.owner.calls[-1][3]();self.assertNotIn(e,p._editors)
     def test_repeat_reminder_single_form(self):
         p=self.page(FocusPage);p._reminder_editor(create=True);e=p._editors[-1]
-        e.findChild(QLineEdit).setText('喝水');e.findChild(QCheckBox).setChecked(True);e.save_button.click()
-        self.assertEqual(self.owner.calls[-1][:2],('reminder.save',{'title':'喝水','minutes':30,'interval':60}))
+        e.findChild(QLineEdit).setText('喝水');e.when.setCurrentIndex(1);e.repeat.setCurrentIndex(e.repeat.findData('interval'));e.save_button.click()
+        self.assertEqual(self.owner.calls[-1][:2],('reminder.save',{'title':'喝水','minutes':30,'interval':60,'repeat':'interval'}))
+
+    def test_separate_date_hour_minute_and_preview(self):
+        from PySide6.QtCore import QDate
+        p=self.page(FocusPage);p._reminder_editor(create=True);e=p._editors[-1]
+        e.findChild(QLineEdit).setText('早间准备')
+        e.date.setDate(QDate.currentDate().addDays(1));e.hour.setCurrentIndex(9);e.minute.setCurrentIndex(15)
+        e.repeat.setCurrentIndex(e.repeat.findData('daily'))
+        self.assertIn('09:15',e.time_preview.text());e.save_button.click()
+        payload=self.owner.calls[-1][1]
+        self.assertEqual(payload['repeat'],'daily');self.assertTrue(payload['due'].endswith('09:15:00'))
+
+    def test_todo_checkbox_and_reminder_filters(self):
+        p=self.page(FocusPage)
+        p.update_snapshot({'todos':[{'id':'a','title':'办事','done':False},{'id':'b','title':'已完成','done':True}],
+            'reminders':[{'id':'r','title':'提醒','due':'2099-01-01T10:00:00','done':False},
+                         {'id':'p','title':'暂停','due':'2099-01-01T10:00:00','paused':True},
+                         {'id':'h','title':'历史','due':'2020-01-01T10:00:00','done':True}]})
+        self.assertEqual(p.todo_table.rowCount(),1)
+        p.todo_table.item(0,1).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(self.owner.calls[-1][:2],('todo.toggle',{'id':'a','done':True}))
+        p.todo_filter.setCurrentIndex(1);self.assertEqual(p.todo_table.item(0,0).text(),'已完成')
+        self.assertEqual(p.reminder_table.rowCount(),1)
+        p.reminder_filter.setCurrentIndex(1);self.assertEqual(p.reminder_table.item(0,0).text(),'暂停')
     def test_scene_uses_names_and_filter_preserves_data(self):
         p=self.page(ShortcutsPage)
         p.update_snapshot({'shortcuts':[{'id':'a','name':'文档','target':'https://example.com','kind':'入口'}]})
         p._scene_editor(create=True);e=p._editors[-1];e.findChild(QLineEdit).setText('学习')
         choices=e.findChild(QListWidget);choices.item(0).setCheckState(Qt.CheckState.Checked);e.save_button.click()
-        self.assertEqual(self.owner.calls[-1][:2],('shortcut.save',{'name':'学习','target':'文档','kind':'场景'}))
+        self.assertEqual(self.owner.calls[-1][:2],('shortcut.save',{'name':'学习','entry_ids':['a'],'kind':'场景'}))
         p.search.setText('找不到');self.assertEqual(p.entries.rowCount(),0)
         p.search.clear();self.assertEqual(p.entries.rowCount(),1)
     def test_system_commands_are_registered(self):

@@ -7,12 +7,34 @@ from unittest.mock import Mock, patch
 
 from desktop_pet.actions import Action, ActionRegistry, CATEGORIES
 from desktop_pet.action_usage import record_usage
-from desktop_pet.menu import Card, ContextMenu, QuickButton, Row, clamp_position
+from desktop_pet.menu import Card, ContextMenu, QuickButton, Row, clamp_position, avoid_rectangles, popup_anchor
 from desktop_pet.navigation import Navigation
 from desktop_pet.storage import Store
 
 
 class GeometryTests(unittest.TestCase):
+    def test_live_qt_bounds_override_logical_saved_coordinates(self):
+        app = SimpleNamespace(live2d_window_id=123, pet_x=1410, pet_y=605,
+                              pet_width=350, pet_height=420)
+        physical = ((2115, 907, 2640, 1537), (0, 0, 2880, 1560))
+        with patch('desktop_pet.menu.native_window_bounds', return_value=physical) as bounds:
+            self.assertEqual(popup_anchor(app), physical)
+            bounds.assert_called_once_with(123)
+
+    def test_popup_avoids_pet_at_all_screen_edges(self):
+        for left, top in ((0, 0), (980, 0), (0, 500), (980, 500), (500, 300)):
+            pet = (left, top, left + 300, top + 400)
+            x, y = avoid_rectangles(left + 150, top + 100, 270, 440, 1280, 900, [pet])
+            self.assertTrue(x + 270 <= pet[0] or x >= pet[2] or
+                            y + 440 <= pet[1] or y >= pet[3], (pet, x, y))
+            self.assertTrue(0 <= x <= 1010 and 0 <= y <= 460)
+
+    def test_submenu_avoids_both_pet_and_parent(self):
+        obstacles = [(800, 400, 1100, 850), (518, 400, 788, 840)]
+        x, y = avoid_rectangles(782, 480, 230, 300, 1280, 900, obstacles)
+        for l, t, r, b in obstacles:
+            self.assertTrue(x + 230 <= l or x >= r or y + 300 <= t or y >= b)
+
     def test_edges_and_negative_positions_remain_inside_screen(self):
         for x, y in ((-300, -20), (1279, 899), (1200, 880), (0, 0), (300, 200)):
             px, py = clamp_position(x, y, 230, 340, 1280, 900)
@@ -55,9 +77,9 @@ class GeometryTests(unittest.TestCase):
     def test_quick_button_uses_shared_invocation_once(self):
         button = object.__new__(QuickButton)
         app = Mock()
-        button.menu, button.action = SimpleNamespace(app=app), SimpleNamespace(id='companion.greeting')
+        button.menu, button.action = SimpleNamespace(app=app), SimpleNamespace(id='companion.idle')
         self.assertEqual(button._activate(), 'break')
-        app.invoke_action.assert_called_once_with('companion.greeting')
+        app.invoke_action.assert_called_once_with('companion.idle')
 
     def test_card_destroy_cancels_animation_jobs_once(self):
         card = object.__new__(Card)
@@ -111,10 +133,10 @@ class MenuTkTests(unittest.TestCase):
             registry=ActionRegistry(), pet_hidden=False, focused=False,
             show_hub=Mock(), close=Mock(), toggle_pet_visibility=Mock(), context_popup=None)
         for key, category, label in (
-            ('companion.greeting', 'companion', '打招呼'),
+            ('companion.idle', 'companion', '显示桌宠'),
             ('productivity.focus', 'productivity', '开始 25 分钟专注'),
             ('shortcuts.mute', 'shortcuts', '静音 / 恢复'),
-            ('companion.blink', 'companion', '眨眨眼')):
+            ('usage.today', 'usage', '今日排行')):
             self.app.registry.add(Action(key, category, label, Mock()))
         for index in range(12):
             self.app.registry.add(Action(f'companion.extra.{index}', 'companion', f'其他动作 {index}', Mock()))
@@ -143,7 +165,7 @@ class MenuTkTests(unittest.TestCase):
         self.assertEqual(len(menu.quick_buttons), 3)
         menu.open_submenu(menu.category_rows['companion'])
         self.root.update()
-        self.assertEqual(len(menu.flyout.action_rows), 14)
+        self.assertEqual(len(menu.flyout.action_rows), len(self.app.registry.category('companion')))
         self.assertEqual(menu.flyout.action_rows[-1].text.cget('text'), '其他动作 11')
         def texts(widget):
             result = []
@@ -154,10 +176,43 @@ class MenuTkTests(unittest.TestCase):
             return result
         self.assertFalse(any('完整页面' in text for text in texts(menu.flyout)))
 
+    def test_desktop_click_closes_even_with_stale_tk_focus(self):
+        menu = self.open()
+        observer = menu.pointer_observer
+        menu.focus_get = lambda: menu
+        observer.events.put((0, 0))
+        menu.after_cancel(menu.pointer_job)
+        menu._check_pointer()
+        self.assertIsNone(self.app.context_popup)
+        self.assertTrue(observer.stopped.is_set())
+        self.assertFalse(menu.winfo_exists())
+
+    def test_click_in_flyout_does_not_dismiss(self):
+        menu = self.open()
+        menu.open_submenu(menu.category_rows['companion'])
+        self.root.update()
+        menu.pointer_observer.events.put((menu.flyout.winfo_rootx() + 20,
+                                         menu.flyout.winfo_rooty() + 20))
+        menu.after_cancel(menu.pointer_job)
+        menu._check_pointer()
+        self.assertIs(self.app.context_popup, menu)
+
+    def test_windows_observer_installs_and_stops(self):
+        import os
+        if os.name != 'nt':
+            self.skipTest('Windows hook')
+        menu = self.open()
+        observer = menu.pointer_observer
+        self.assertTrue(observer.ready.wait(2))
+        self.assertIsNone(observer.error)
+        menu.close()
+        observer.thread.join(2)
+        self.assertFalse(observer.thread.is_alive())
+
     def test_actual_text_boxes_and_portrait_at_multiple_tk_scales(self):
         original = self.root.tk.call('tk', 'scaling')
         self.app.registry.items['productivity.focus'].label = '继续休息'
-        self.app.registry.items['companion.greeting'].label = '打招呼'
+        self.app.registry.items['companion.idle'].label = '显示桌宠'
         try:
             for scale in (1, 1.25, 1.5, 2):
                 self.root.tk.call('tk', 'scaling', scale * 96 / 72)
@@ -184,13 +239,13 @@ class MenuTkTests(unittest.TestCase):
         menu = self.open()
         ids = [a.id for a in menu.quick_actions]
         for _ in range(10):
-            record_usage(self.store, 'companion.blink')
+            record_usage(self.store, 'usage.today')
         self.assertEqual([a.id for a in menu.quick_actions], ids)
         menu.close()
         menu = self.open()
-        self.assertEqual(menu.quick_actions[0].id, 'companion.blink')
+        self.assertEqual(menu.quick_actions[0].id, 'usage.today')
         menu.quick_buttons[0]._activate()
-        self.app.registry.items['companion.blink'].callback.assert_called_once_with()
+        self.app.registry.items['usage.today'].callback.assert_called_once_with()
         self.assertIsNone(self.app.context_popup)
 
     def test_bottom_right_bounds_and_repeated_close_escape(self):

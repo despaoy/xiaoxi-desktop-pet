@@ -41,8 +41,9 @@ class Navigation:
         self.context_popup = ContextMenu(self, x, y)
 
     def favorite_ids(self):
-        return self.store.get('navigation.favorites',
-            ['companion.greeting', 'productivity.focus', 'shortcuts.mute', 'usage.today'])[:4]
+        keys = self.store.get('navigation.favorites',
+            ['companion.idle', 'productivity.focus', 'shortcuts.mute', 'usage.today'])
+        return [k for k in keys if k in self.registry.items][:4]
 
     def pet_click(self):
         if getattr(self, 'context_popup', None) is not None:
@@ -51,7 +52,11 @@ class Navigation:
         if self.click_job:
             self.root.after_cancel(self.click_job)
             self.click_job = None
-            self.invoke_action(self.store.get('navigation.double_click', 'companion.greeting'))
+            key = self.store.get('navigation.double_click', 'companion.idle')
+            if key in self.registry.items:
+                self.invoke_action(key)
+            else:
+                self.show_hub()
         else:
             self.click_job = self.root.after(320, self.single_pet_click)
 
@@ -72,7 +77,7 @@ class Navigation:
             return timer['kind'] + '还剩 ' + duration(max(0, (datetime.fromisoformat(timer['due'])-datetime.now()).total_seconds()))
         return '今日应用使用 ' + duration(self.store.usage_total(datetime.now().date().isoformat()))
 
-    def show_hub(self):
+    def show_hub(self, category=None):
         self.leave()
         # A separate Qt process is optional. Never remove the working Tk path.
         if not getattr(self, 'smoke', True) and not getattr(self, 'qt_hub_failed', False):
@@ -88,9 +93,17 @@ class Navigation:
             if host is not None and not host.closed:
                 if self.hub is not None and self.hub.winfo_exists():
                     self.hub.hide()
-                host.show()
+                host.show(category or 'home')
                 return
-        self.show_legacy_hub()
+        return self.show_legacy_hub(category)
+
+    def open_productivity_editor(self, kind):
+        self.show_hub('productivity')
+        host = getattr(self, 'qt_hub_host', None)
+        if host is not None and not host.closed:
+            host.show('focus', editor=kind)
+            return True
+        return False
 
     def qt_hub_failure(self, reason, was_visible):
         self.qt_hub_failed = True
@@ -100,12 +113,16 @@ class Navigation:
             self.show_legacy_hub()
             self.notify('小屋兼容模式', '新版界面暂时不可用，已恢复原小屋；计时、提醒和数据仍然保留。', character_event=False)
 
-    def show_legacy_hub(self):
+    def show_legacy_hub(self, category=None):
         self.leave()
         from desktop_pet.hub import Hub
         if self.hub is None or not self.hub.winfo_exists():
             self.hub = Hub(self)
+        self.panel = self.hub  # Compatibility parent for small existing dialogs.
         self.hub.show()
+        if category is not None:
+            self.hub.select(category)
+        return self.hub
 
     def refresh_navigation(self):
         host = getattr(self, 'qt_hub_host', None)
@@ -115,17 +132,13 @@ class Navigation:
             self.hub.refresh()
 
     def show_usage_dashboard(self):
-        self.leave()
+        self.show_hub('usage')
         host = getattr(self, 'qt_hub_host', None)
         if host is not None and not host.closed:
-            host.show('usage')
             return
-        if self.hub is not None and self.hub.winfo_exists():
-            self.hub.hide()
-        from desktop_pet.usage_dashboard import UsageDashboard
-        if self.usage_dashboard is None or not self.usage_dashboard.winfo_exists():
-            self.usage_dashboard = UsageDashboard(self)
-        self.usage_dashboard.show()
+        page = self.hub.detail_page
+        if page is not None and hasattr(page, 'select_tab'):
+            page.select_tab('overview')
 
     def edit_favorites(self):
         win = tk.Toplevel(self.root); win.title('编辑常用操作'); win.geometry('480x420')

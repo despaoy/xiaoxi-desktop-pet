@@ -18,6 +18,8 @@ BASE = Path(__file__).resolve().parent.parent
 
 def run(connection):
     """Spawn target: no Store, PluginManager or Tk is created in this process."""
+    from desktop_pet import windowing
+    windowing.initialize()
     sys.path.insert(0, str(BASE / '.runtime-live2d'))
     try:
         from PySide6.QtCore import QTimer
@@ -54,9 +56,15 @@ def run(connection):
                     elif kind == 'show':
                         if message.get('page') and hasattr(window, 'select_page'):
                             window.select_page(message['page'])
-                        window.show()
-                        window.raise_()
-                        window.activateWindow()
+                        window.restore()
+                        editor = message.get('editor')
+                        if editor in ('reminder', 'todo'):
+                            window.select_page('focus')
+                            page = window.page_widgets['focus']
+                            if page._editors:
+                                page._editors[-1].raise_()
+                            else:
+                                getattr(page, '_' + editor + '_editor')(create=True)
                     elif kind == 'hide':
                         window.hide()
                         window.focus_changed(None, None)
@@ -101,6 +109,7 @@ class QtHubHost:
         self.started_at = 0
         self.last_snapshot = 0
         self.pending_page = None
+        self.pending_editor = None
         self.replies = OrderedDict()
         self.outgoing = queue.Queue(maxsize=64)
         self.writer = None
@@ -167,12 +176,13 @@ class QtHubHost:
                 self.writer_error = '界面消息队列已满'
             return False
 
-    def show(self, page=None):
+    def show(self, page=None, editor=None):
         self.visible = True
         self.pending_page = page
+        self.pending_editor = editor
         if self.ready:
             self.refresh(force=True)
-            self.send({'event': 'show', 'page': page})
+            self.send({'event': 'show', 'page': page, 'editor': editor})
 
     def hide(self):
         self.visible = False
@@ -200,7 +210,7 @@ class QtHubHost:
             self.ready = True
             if self.visible:
                 self.refresh(force=True)
-                self.send({'event': 'show', 'page': self.pending_page})
+                self.send({'event': 'show', 'page': self.pending_page, 'editor': self.pending_editor})
             return
         if message.get('event') == 'error':
             raise RuntimeError(str(message.get('error', '未知界面错误')))

@@ -3,6 +3,7 @@ import uuid
 from tkinter import ttk, simpledialog, messagebox, filedialog
 from desktop_pet import platform_win
 from desktop_pet.ui import heading, table, buttons, safe
+from desktop_pet.shortcut_links import scene_ids
 
 
 class Plugin:
@@ -40,6 +41,13 @@ class Plugin:
         return self.ctx.get('items', [])
 
     def save(self, items):
+        previous = self.items()
+        available = {row['id']: row for row in items if row['kind'] == '入口'}
+        for row in items:
+            if row['kind'] == '场景':
+                ids = scene_ids(row, previous + items)
+                row['entry_ids'] = list(dict.fromkeys(key for key in ids if key in available))
+                row['target'] = ', '.join(available[key]['name'] for key in row['entry_ids'])
         self.ctx.set('items', items)
         self.sync_actions()
         self.refresh()
@@ -48,17 +56,17 @@ class Plugin:
         keys = self.tree.selection()
         if keys:
             return next((x for x in self.items() if x['id'] == keys[0]), None)
-        messagebox.showinfo('选择入口', '请先选择一个入口。', parent=self.frame)
+        messagebox.showinfo('选择入口', '请先选择一个入口。', parent=self.ctx.parent)
 
     def add(self):
-        name = simpledialog.askstring('添加入口', '入口名称', parent=self.frame)
+        name = simpledialog.askstring('添加入口', '入口名称', parent=self.ctx.parent)
         if not name:
             return
-        target = simpledialog.askstring('入口目标', '输入完整路径或 https:// 网址\n留空可选择本地文件；文件夹请直接粘贴路径。', parent=self.frame)
+        target = simpledialog.askstring('入口目标', '输入完整路径或 https:// 网址\n留空可选择本地文件；文件夹请直接粘贴路径。', parent=self.ctx.parent)
         if target is None:
             return
         if not target.strip():
-            target = filedialog.askopenfilename(parent=self.frame)
+            target = filedialog.askopenfilename(parent=self.ctx.parent)
         if target:
             self.add_item(name, target)
 
@@ -71,30 +79,32 @@ class Plugin:
         item = self.selected()
         if not item:
             return
-        name = simpledialog.askstring('编辑名称', '名称', initialvalue=item['name'], parent=self.frame)
+        name = simpledialog.askstring('编辑名称', '名称', initialvalue=item['name'], parent=self.ctx.parent)
         if not name:
             return
-        value = simpledialog.askstring('编辑目标', '场景填写入口名称，以中文或英文逗号分隔' if item['kind']=='场景' else '完整路径或网址', initialvalue=item['target'], parent=self.frame)
+        value = simpledialog.askstring('编辑目标', '场景填写入口名称，以中文或英文逗号分隔' if item['kind']=='场景' else '完整路径或网址', initialvalue=item['target'], parent=self.ctx.parent)
         if value:
+            if item['kind'] == '场景':
+                item.pop('entry_ids', None)
             item.update(name=name.strip(), target=value.strip())
             self.save([item if x['id']==item['id'] else x for x in self.items()])
 
     def delete(self):
         item = self.selected()
-        if item and messagebox.askyesno('删除入口', '只删除快捷入口，不删除原文件。继续？', parent=self.frame):
+        if item and messagebox.askyesno('删除入口', '只删除快捷入口，不删除原文件。继续？', parent=self.ctx.parent):
             self.save([x for x in self.items() if x['id'] != item['id']])
 
     def scene(self):
-        name = simpledialog.askstring('新建场景', '场景名称，例如 开始办公', parent=self.frame)
+        name = simpledialog.askstring('新建场景', '场景名称，例如 开始办公', parent=self.ctx.parent)
         if not name:
             return
         entries = [x['name'] for x in self.items() if x['kind']=='入口']
-        target = simpledialog.askstring('场景入口', '已有入口：' + '、'.join(entries) + '\n输入要打开的入口名称，用逗号分隔', parent=self.frame)
+        target = simpledialog.askstring('场景入口', '已有入口：' + '、'.join(entries) + '\n输入要打开的入口名称，用逗号分隔', parent=self.ctx.parent)
         if not target:
             return
         names = [x.strip() for x in re.split('[,，]', target) if x.strip()]
         if any(x not in entries for x in names):
-            messagebox.showerror('入口不存在', '请先添加对应入口，再创建场景。', parent=self.frame)
+            messagebox.showerror('入口不存在', '请先添加对应入口，再创建场景。', parent=self.ctx.parent)
             return
         items = self.items()
         items.append({'id':uuid.uuid4().hex, 'name':name, 'target':', '.join(names), 'kind':'场景'})
@@ -109,6 +119,14 @@ class Plugin:
         if item['kind'] == '入口':
             platform_win.open_target(item['target'])
         else:
+            if 'entry_ids' in item:
+                available = {x['id']: x for x in self.items() if x['kind'] == '入口'}
+                ids = item['entry_ids']
+                if not ids or any(key not in available for key in ids):
+                    raise ValueError('场景暂无可用入口，请编辑后再启动')
+                for key in ids:
+                    platform_win.open_target(available[key]['target'])
+                return
             available = {x['name']:x for x in self.items() if x['kind']=='入口'}
             targets = [x.strip() for x in re.split('[,，]', item['target']) if x.strip()]
             missing = [x for x in targets if x not in available]
@@ -121,6 +139,10 @@ class Plugin:
         safe(self.frame, lambda: platform_win.system_action(action))
 
     def refresh(self):
+        page = getattr(self, 'page', None)
+        if page is not None and page.winfo_exists():
+            page.refresh()
+            return
         if self.frame is not None and self.frame.winfo_exists():
             self.tree.delete(*self.tree.get_children())
             for x in self.items():

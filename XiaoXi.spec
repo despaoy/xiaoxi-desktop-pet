@@ -6,16 +6,13 @@ datas = [
     (str(root / 'assets' / 'ui'), 'assets/ui'),
     (str(root / 'assets' / 'language'), 'assets/language'),
     (str(root / 'plugins'), 'plugins'),
-    (str(root / 'review' / 'live2d' / 'pet.html'), 'review/live2d'),
-    (str(root / 'review' / 'live2d' / 'pet.js'), 'review/live2d'),
-    (str(root / 'review' / 'live2d' / 'idle-motion.js'), 'review/live2d'),
-    (str(root / 'review' / 'live2d' / 'interaction-motion.js'), 'review/live2d'),
-    (str(root / 'review' / 'live2d' / 'behavior-controller.js'), 'review/live2d'),
-    (str(root / 'review' / 'live2d' / 'vendor'), 'review/live2d/vendor'),
-    (str(root / 'review' / 'live2d' / 'silver-v26-diagnostic'),
-     'review/live2d/silver-v26-diagnostic'),
+    (str(root / 'review/live2d/idle.html'), 'review/live2d'),
+    (str(root / 'review/live2d/idle-clean.webp'), 'review/live2d'),
+
 ]
 hiddenimports = [
+    # Plugins are shipped as source data; their imports are invisible to Analysis.
+    'tkinter.filedialog',
     'desktop_pet.qt_hub', 'desktop_pet.qt_hub_host', 'desktop_pet.hub_backend',
     'uuid',
     'pystray', 'pystray._win32',
@@ -26,7 +23,7 @@ hiddenimports = [
 
 a = Analysis(
     ['run.py'],
-    pathex=[str(root), str(root / '.runtime-live2d')],
+    pathex=[str(root), str(root / '.runtime-live2d'), str(root / '.runtime')],
     binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,
@@ -42,6 +39,13 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# Qt on Windows imports the system ICU API (unversioned symbols). A development
+# PATH may contain Poppler's unrelated ICU build with version-suffixed exports.
+# Let Windows resolve its own ICU instead of packaging that incompatible DLL.
+a.binaries = [entry for entry in a.binaries
+              if not (Path(entry[0]).name.lower() == 'icuuc.dll'
+                      or (Path(entry[0]).name.lower().startswith('icudt')
+                          and Path(entry[0]).suffix.lower() == '.dll'))]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
@@ -60,6 +64,8 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=str(root / 'assets' / 'ui' / 'app-icon.ico'),
+    version=str(root / 'version-info.txt'),
+    manifest=str(root / 'app.manifest'),
 )
 coll = COLLECT(
     exe,

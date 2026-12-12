@@ -19,7 +19,7 @@ class BehaviorTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is needed for pure renderer tests')
     def test_javascript_behavior_suite(self):
         result = subprocess.run(['node', '--test', str(BASE/'tests/js/behavior-controller.test.js')],
-                                cwd=BASE, capture_output=True, text=True, timeout=30)
+                                cwd=BASE, capture_output=True, encoding='utf-8', timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def app(self):
@@ -57,13 +57,11 @@ class BehaviorTests(unittest.TestCase):
         app = self.app()
         app.live2d = SimpleNamespace(ready=True, state=Mock())
         plugin = Plugin(SimpleNamespace(app=app, add_action=Mock()))
-        plugin.perform('look')
-        state = app.live2d.state.call_args.kwargs
-        self.assertEqual(state['interaction'], 'look')
-        self.assertTrue(state['visible'])
-        self.assertFalse(app.pet_hidden)
-        self.assertTrue(state['dnd'])
-        self.assertFalse(state['speechEnabled'])
+        app.set_pet_hidden = Mock()
+        plugin.show_idle()
+        app.set_pet_hidden.assert_called_once_with(False)
+        plugin.ctx.add_action.assert_called_once()
+        self.assertEqual(plugin.ctx.add_action.call_args.kwargs['action_id'], 'companion.idle')
 
     def test_old_language_packs_remain_valid_and_action_lines_validate(self):
         data = json.loads((BASE/'assets/language/zh-CN.json').read_text(encoding='utf-8'))
@@ -78,10 +76,12 @@ class BehaviorTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     Dialogue(path)
 
-    def test_new_controller_is_included_in_page_and_windows_package(self):
-        page = (BASE/'review/live2d/pet.html').read_text(encoding='utf-8')
-        self.assertLess(page.index('behavior-controller.js'), page.index('src="pet.js"'))
-        self.assertIn('behavior-controller.js', (BASE/'XiaoXi.spec').read_text(encoding='utf-8'))
+    def test_desktop_uses_idle_animation(self):
+        page = (BASE/'review/live2d/idle.html').read_text(encoding='utf8')
+        spec = (BASE/'XiaoXi.spec').read_text(encoding='utf8')
+        self.assertIn('idle-clean.webp', page)
+        self.assertIn('idle-clean.webp', spec)
+        self.assertNotIn('xiaoxi-aaba', spec)
 
 
 if __name__ == '__main__':

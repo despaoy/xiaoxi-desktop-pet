@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 data/
 data-tests/
+data-backups/
 data-smoke/
 dist/
 build/

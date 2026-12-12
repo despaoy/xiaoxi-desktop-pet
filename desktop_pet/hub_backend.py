@@ -13,7 +13,9 @@ import tempfile
 import uuid
 
 from desktop_pet import platform_win, apps
-from desktop_pet.actions import CATEGORIES
+from desktop_pet.usage_views import current_screen_entries, screen_records
+from desktop_pet.reminders import REPEAT_LABELS, next_due, repeat_kind
+from desktop_pet.shortcut_links import scene_ids
 
 
 class HubBackend:
@@ -54,7 +56,8 @@ class HubBackend:
 
     def _usage(self):
         store = self.app.store
-        result = {'days': self.days, 'enabled': store.get('plugin.usage.enabled', True),
+        scope = store.get('usage.view', 'all')
+        result = {'days': self.days, 'scope': scope, 'enabled': store.get('plugin.usage.enabled', True),
                   'total': 0, 'daily': [], 'records': [], 'categories': [], 'error': None,
                   'break_minutes': store.get('plugin.usage.break_minutes', 50),
                   'category_choices': [{'id': key, 'label': label} for key, label in apps.CATEGORY_LABELS.items()]}
@@ -62,9 +65,12 @@ class HubBackend:
             totals, groups = {}, {}
             plugin = self.app.plugins.plugins.get('usage')
             limits = plugin._limits_by_id() if plugin else {}
+            entries = current_screen_entries(self.app) if scope == 'screen' else None
             for offset in reversed(range(self.days)):
                 day = (datetime.now() - timedelta(days=offset)).date().isoformat()
                 rows = store.usage_records(day)
+                if entries is not None:
+                    rows = screen_records(rows, entries)
                 result['daily'].append({'day': day, 'seconds': sum(r.seconds for r in rows)})
                 for row in rows:
                     item = totals.setdefault(row.id, {'id': row.id, 'display': row.display,
@@ -106,9 +112,11 @@ class HubBackend:
             'shortcuts': store.get('plugin.shortcuts.items', []),
             'actions': actions, 'favorites': app.favorite_ids(), 'usage': self._usage(),
             'settings': {'behavior': store.get('pet.behavior', {}),
+                         'accent': store.get('accent', '#778EE3'),
+                         'skin_path': store.get('skin_path'),
                          'speech': store.get('companion.speech', True),
                          'pet_visible': not app.pet_hidden, 'scale': getattr(app, 'live2d_scale', .8),
-                         'double_click': store.get('navigation.double_click', 'companion.greeting'),
+                         'double_click': store.get('navigation.double_click', 'companion.idle'),
                          'favorite_hotkeys': store.get('navigation.favorite_hotkeys', False),
                          'startup': startup, 'live2d_mode': bool(getattr(app, 'live2d_mode', False)),
                          'hotkey_registered': bool(getattr(getattr(app, 'hotkey', None), 'registered', False))},
@@ -193,6 +201,13 @@ class HubBackend:
             if command == 'reminder.save':
                 title = self.text(p.get('title'), '提醒', 300)
                 interval = self.number(p.get('interval', 0), 0, 525600)
+                repeat = p.get('repeat', 'interval' if interval else 'none')
+                if repeat not in REPEAT_LABELS:
+                    raise ValueError('请选择有效重复规则')
+                if repeat == 'interval' and interval < 1:
+                    raise ValueError('重复间隔至少为1分钟')
+                if repeat != 'interval':
+                    interval = 0
                 if p.get('due'):
                     due = datetime.fromisoformat(self.text(p['due'], '时间', 80))
                     if due.tzinfo is not None:
@@ -202,9 +217,22 @@ class HubBackend:
                     minutes = self.number(p.get('minutes'), .001, 525600)
                     due = datetime.now() + timedelta(minutes=minutes)
                 row = self._row(rows, p['id']) if p.get('id') else {'id': uuid.uuid4().hex}
-                row.update(title=title, due=due.isoformat(), interval=interval, done=False)
+                if repeat == 'weekdays':
+                    while due.weekday() >= 5:
+                        due += timedelta(days=1)
+                row.update(title=title, due=due.isoformat(), interval=interval, repeat=repeat, done=False)
                 if not p.get('id'):
                     rows.append(row)
+            elif command == 'reminder.paused':
+                row = self._row(rows, p.get('id'))
+                paused = self.boolean(p.get('paused'))
+                if row.get('done'):
+                    raise ValueError('已完成的提醒请编辑时间后重新保存')
+                if not paused and datetime.fromisoformat(row['due']) <= datetime.now():
+                    if repeat_kind(row) == 'none':
+                        raise ValueError('此提醒已过期，请编辑新的提醒时间')
+                    row['due'] = next_due(row, datetime.now()).isoformat()
+                row['paused'] = paused
             elif command == 'reminder.delete':
                 self._row(rows, p.get('id'))
                 rows = [row for row in rows if row['id'] != p['id']]
@@ -227,20 +255,37 @@ class HubBackend:
                 return plugin.launch(self._row(rows, p.get('id')))
             if command == 'shortcut.save':
                 name = self.text(p.get('name'), '名称', 120)
-                target = self.text(p.get('target'), '目标', 4096)
+                target = p.get('target', '')
                 kind = p.get('kind', '入口')
                 if kind not in ('入口', '场景'):
                     raise ValueError('未知入口类型')
                 if kind == '场景':
-                    available = {row['name'] for row in rows if row['kind'] == '入口'}
-                    names = [name.strip() for name in re.split('[,，]', target) if name.strip()]
-                    if not names or any(name not in available for name in names):
-                        raise ValueError('场景只能包含已有快捷入口的名称')
-                    target = ', '.join(names)
-                if p.get('id'):
-                    self._row(rows, p['id']).update(name=name, target=target, kind=kind)
+                    available = {row['id']: row for row in rows if row['kind'] == '入口'}
+                    ids = p.get('entry_ids')
+                    if ids is None:
+                        target = self.text(target, '目标', 4096)
+                        names = [n.strip() for n in re.split('[,，]', target) if n.strip()]
+                        if any(n not in {r['name'] for r in available.values()} for n in names):
+                            raise ValueError('场景只能包含已有快捷入口')
+                        ids = scene_ids({'target': target}, rows)
+                    if not isinstance(ids, list) or not ids or any(not isinstance(k, str) or k not in available for k in ids):
+                        raise ValueError('请选择已有快捷入口')
+                    ids = list(dict.fromkeys(ids))
+                    target = ', '.join(available[k]['name'] for k in ids)
                 else:
-                    rows.append({'id': uuid.uuid4().hex, 'name': name, 'target': target, 'kind': kind})
+                    target = self.text(target, '目标', 4096)
+                # Resolve old name references before an entry is renamed.
+                for scene in rows:
+                    if scene['kind'] == '场景':
+                        scene['entry_ids'] = scene_ids(scene, rows)
+                if p.get('id'):
+                    row = self._row(rows, p['id'])
+                    row.update(name=name, target=target, kind=kind)
+                else:
+                    row = {'id': uuid.uuid4().hex, 'name': name, 'target': target, 'kind': kind}
+                    rows.append(row)
+                if kind == '场景':
+                    row['entry_ids'] = ids
             elif command == 'shortcut.delete':
                 self._row(rows, p.get('id'))
                 rows = [row for row in rows if row['id'] != p['id']]
@@ -254,6 +299,10 @@ class HubBackend:
                 if type(p.get('days')) is not int or p['days'] not in (1, 7, 30):
                     raise ValueError('统计范围仅支持 1、7、30 天')
                 self.days = p['days']
+            elif command == 'usage.scope':
+                if p.get('scope') not in ('all', 'screen'):
+                    raise ValueError('请选择全部记录或屏幕上的应用')
+                store.set('usage.view', p['scope'])
             elif command == 'usage.enabled':
                 plugin.ctx.set('enabled', self.boolean(p.get('enabled')))
                 plugin.last_app = None
@@ -303,7 +352,9 @@ class HubBackend:
                 raise ValueError('未知台词分类')
             if command == 'language.preview':
                 # Editing previews must not influence adaptive menu recommendations.
-                return self.plugin('companion').perform(key) if kind == 'actions' else app.react(key, force=True)
+                if kind == 'actions':
+                    raise ValueError('旧版动作已移除。')
+                return app.react(key, force=True)
             lines = p.get('lines')
             if not isinstance(lines, list) or not 1 <= len(lines) <= 100:
                 raise ValueError('请保留 1–100 条台词')
@@ -328,12 +379,6 @@ class HubBackend:
             return '台词已保存'
         if command == 'command.run':
             return app.plugins.command(self.text(p.get('text'), '指令', 1000))
-        if command == 'legacy.open':
-            page = p.get('page')
-            if page not in CATEGORIES:
-                raise ValueError('未知页面')
-            app.show_panel(page)
-            return '已打开完整兼容面板'
         if command == 'data.open':
             return platform_win.open_target(store.directory)
         if command == 'plugins.open':
@@ -352,7 +397,31 @@ class HubBackend:
 
     def _settings(self, command, p):
         app, store = self.app, self.app.store
-        if command == 'settings.focused':
+        if command == 'settings.skin':
+            if app.live2d_mode:
+                raise ValueError('PNG 外观仅适用于图片模式')
+            path = p.get('path')
+            image = None
+            if path is not None:
+                from pathlib import Path
+                import tkinter as tk
+                path = self.text(path, '图片路径', 4096)
+                if Path(path).suffix.lower() != '.png' or not Path(path).is_file():
+                    raise ValueError('请选择有效 PNG 图片')
+                try:
+                    source = tk.PhotoImage(master=app.root, file=path)
+                    factor = max(1, (max(source.width(), source.height()) + 179) // 180)
+                    image = source.subsample(factor)
+                except tk.TclError as exc:
+                    raise ValueError('无法读取 PNG 图片') from exc
+            store.set('skin_path', path)
+            app.custom_image = image
+        elif command == 'settings.accent':
+            color = p.get('color')
+            if not isinstance(color, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
+                raise ValueError('请选择有效配色')
+            store.set('accent', color)
+        elif command == 'settings.focused':
             app.focused = self.boolean(p.get('enabled'))
         elif command == 'settings.dnd':
             enabled = self.boolean(p.get('enabled'))

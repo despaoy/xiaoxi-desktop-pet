@@ -4,6 +4,7 @@ import uuid
 from tkinter import ttk, simpledialog, messagebox
 from desktop_pet.ui import heading, table, buttons, duration
 from desktop_pet.services import TimerService
+from desktop_pet.reminders import next_due
 
 
 def number(text):
@@ -93,7 +94,7 @@ class Plugin:
         self.refresh()
 
     def start_dialog(self):
-        minutes = simpledialog.askinteger('专注计时', '专注多少分钟？', initialvalue=25, minvalue=1, maxvalue=240, parent=self.frame)
+        minutes = simpledialog.askinteger('专注计时', '专注多少分钟？', initialvalue=25, minvalue=1, maxvalue=240, parent=self.ctx.parent)
         if minutes:
             try:
                 self.start_focus(minutes)
@@ -101,7 +102,7 @@ class Plugin:
                 if registry is not None:
                     registry.note_invoked('productivity.focus')
             except ValueError as exc:
-                messagebox.showinfo('专注计时', str(exc), parent=self.frame)
+                messagebox.showinfo('专注计时', str(exc), parent=self.ctx.parent)
 
     def stop_focus(self):
         self.timer.stop()
@@ -128,11 +129,12 @@ class Plugin:
         rows = self.ctx.get('reminders', [])
         changed = False
         for item in rows:
-            if not item['done'] and now >= datetime.fromisoformat(item['due']):
+            if not item['done'] and not item.get('paused') and now >= datetime.fromisoformat(item['due']):
                 title = item['title']
                 self.ctx.notify('到时间了', title, [('稍后 5 分钟', lambda t=title:self.add_reminder(t,5)), ('知道了', lambda:None)])
-                if item['interval']:
-                    item['due'] = (now+timedelta(minutes=item['interval'])).isoformat()
+                following = next_due(item, now)
+                if following:
+                    item['due'] = following.isoformat()
                 else:
                     item['done'] = True
                 changed = True
@@ -147,17 +149,23 @@ class Plugin:
             self.focus_button.config(text=self.focus_label())
 
     def todo_dialog(self):
-        title = simpledialog.askstring('添加待办', '需要做什么？', parent=self.frame)
+        open_editor = getattr(self.ctx.app, 'open_productivity_editor', None)
+        if open_editor and open_editor('todo'):
+            return
+        title = simpledialog.askstring('添加待办', '需要做什么？', parent=self.ctx.parent)
         if title and title.strip():
             self.add_todo(title.strip())
 
     def reminder_dialog(self):
-        title = simpledialog.askstring('添加提醒', '提醒内容', parent=self.frame)
+        open_editor = getattr(self.ctx.app, 'open_productivity_editor', None)
+        if open_editor and open_editor('reminder'):
+            return
+        title = simpledialog.askstring('添加提醒', '提醒内容', parent=self.ctx.parent)
         if not title:
             return
-        minutes = simpledialog.askinteger('提醒时间', '多少分钟后提醒？', minvalue=1, maxvalue=525600, parent=self.frame)
+        minutes = simpledialog.askinteger('提醒时间', '多少分钟后提醒？', minvalue=1, maxvalue=525600, parent=self.ctx.parent)
         if minutes:
-            repeat = messagebox.askyesno('重复提醒', f'是否每 {minutes} 分钟重复？\n选择“否”则只提醒一次。', parent=self.frame)
+            repeat = messagebox.askyesno('重复提醒', f'是否每 {minutes} 分钟重复？\n选择“否”则只提醒一次。', parent=self.ctx.parent)
             self.add_reminder(title, minutes, minutes if repeat else 0)
 
     def toggle_todo(self):
@@ -176,7 +184,7 @@ class Plugin:
 
     def delete(self):
         selection = self.tree.selection()
-        if selection and messagebox.askyesno('删除事项', '确定删除选中的待办或提醒？', parent=self.frame):
+        if selection and messagebox.askyesno('删除事项', '确定删除选中的待办或提醒？', parent=self.ctx.parent):
             for key in ('todos', 'reminders'):
                 self.ctx.set(key, [x for x in self.ctx.get(key, []) if x['id'] != selection[0]])
             self.refresh()
@@ -186,9 +194,13 @@ class Plugin:
         records = self.ctx.app.store.usage_records(day)
         done = sum(1 for x in self.ctx.get('todos', []) if x.get('completed','') and x['completed'].startswith(day))
         minutes = self.ctx.app.store.event_sum(day, 'focus_planned_minutes')
-        messagebox.showinfo('今日小结', f'前台应用使用：{duration(sum(r.seconds for r in records))}\n完成的专注计时：{minutes:g} 分钟\n今日已完成待办：{done} 项\n\n最常用应用：\n' + ('\n'.join(f'{r.display}  {duration(r.seconds)}' for r in records[:5]) or '暂无记录') + '\n\n专注计时为计划时长，非实际专注行为测量。', parent=self.frame)
+        messagebox.showinfo('今日小结', f'前台应用使用：{duration(sum(r.seconds for r in records))}\n完成的专注计时：{minutes:g} 分钟\n今日已完成待办：{done} 项\n\n最常用应用：\n' + ('\n'.join(f'{r.display}  {duration(r.seconds)}' for r in records[:5]) or '暂无记录') + '\n\n专注计时为计划时长，非实际专注行为测量。', parent=self.ctx.parent)
 
     def refresh(self):
+        page = getattr(self, 'page', None)
+        if page is not None and page.winfo_exists():
+            page.refresh()
+            return
         if self.frame is None or not self.frame.winfo_exists():
             return
         self.focus_button.config(text=self.focus_label())

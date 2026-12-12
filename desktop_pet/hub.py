@@ -12,6 +12,7 @@ from tkinter import messagebox, ttk
 
 from desktop_pet.actions import CATEGORIES
 from desktop_pet import apps
+from desktop_pet.responsive import AdaptiveCanvas, ContentDensity
 from desktop_pet.ui import SOFT, draw_icon, fit_text, text_button
 from desktop_pet.menu import (
     ACCENT, CAPTION, CARD, DANGER, HOVER, ICON, INK, MUTED, SEP, UI_FONT,
@@ -69,30 +70,41 @@ def reminder_pair(rows, now=None):
     return f'{due:%H:%M} · {row.get("title") or "未命名提醒"}', right
 
 
-class Surface(tk.Canvas):
+class Surface(AdaptiveCanvas):
     """A size-aware canvas; text measurements use the actual Tk font."""
     def __init__(self, parent, width=420, height=48, background=CARD):
         super().__init__(parent, width=width, height=height, bg=background,
                          highlightthickness=0, bd=0)
         self.card_w, self.card_h = width, height
+        self.base_w, self.base_h = width, height
         self.icon_font = icon_family(self.winfo_toplevel())
         self._fonts = {}
         self.bind('<Configure>', self._resize)
 
     def _resize(self, event):
-        if (event.width, event.height) != (self.card_w, self.card_h):
-            self.card_w, self.card_h = event.width, event.height
+        dimensions = event.width / self.density, event.height / self.density
+        if dimensions != (self.card_w, self.card_h):
+            self.card_w, self.card_h = dimensions
             self.draw()
+
+    def set_density(self, scale):
+        if self.density == scale:
+            return
+        self.density = scale
+        self._fonts.clear()
+        self.configure(width=round(self.base_w * scale), height=round(self.base_h * scale))
+        self.card_w, self.card_h = self.winfo_width() / scale, self.base_h
+        self.draw()
 
     def font(self, size=9, weight='normal'):
         key = (size, weight)
         if key not in self._fonts:
-            self._fonts[key] = tkfont.Font(self, family=UI_FONT, size=size, weight=weight)
+            self._fonts[key] = tkfont.Font(self, family=UI_FONT, size=round(size * self.density), weight=weight)
         return self._fonts[key]
 
     def line(self, x, y, text, width, size=9, weight='normal', fill=INK, anchor='w'):
         font = self.font(size, weight)
-        return self.create_text(x, y, text=fit_text(text, font.measure, width),
+        return self.create_text(x, y, text=fit_text(text, lambda value: font.measure(value) / self.density, width),
                                 font=font, fill=fill, anchor=anchor)
 
     def symbol(self, x, y, code, size=12, fill=ICON, anchor='w'):
@@ -219,16 +231,17 @@ class StatCard(Surface):
         self.delete('all')
         label, value, icon_code, ring = self.data
         bordered_round(self, 1, 1, self.card_w - 1, self.card_h - 1, 11, SOFT)
-        self.line(13, 20, label, self.card_w - 28, size=9, fill=MUTED)
+        value_y = self.card_h * .65
+        self.line(13, self.card_h * .26, label, self.card_w - 28, size=9, fill=MUTED)
         if ring is not None:
-            self.create_oval(13, 37, 36, 60, outline='#DAE4D9', width=3)
+            self.create_oval(13, value_y - 12, 36, value_y + 11, outline='#DAE4D9', width=3)
             if ring > 0:
-                self.create_arc(13, 37, 36, 60, start=90, extent=-359.9 * ring,
+                self.create_arc(13, value_y - 12, 36, value_y + 11, start=90, extent=-359.9 * ring,
                                 style='arc', outline=ACCENT, width=3)
-            self.line(46, 49, value, self.card_w - 56, 13, 'bold')
+            self.line(46, value_y, value, self.card_w - 56, 13, 'bold')
         else:
-            self.line(13, 49, value, self.card_w - 39, 15, 'bold')
-            self.symbol(self.card_w - 25, 49, icon_code, 12, ACCENT)
+            self.line(13, value_y, value, self.card_w - 39, 15, 'bold')
+            self.symbol(self.card_w - 25, value_y, icon_code, 12, ACCENT)
 
 
 class ReminderCard(Chip):
@@ -303,11 +316,11 @@ class UsageMini(Chip):
                       cell - 6, 8, fill=MUTED)
         maximum = max(record.seconds for record in self.records) or 1
         for index, record in enumerate(self.records[:3]):
-            y = 55 + index * 26
+            y = 55 + index * max(26, (self.card_h - 82) / 2)
             color = apps.CATEGORIES[record.category][1]
             self.create_oval(14, y - 3, 20, y + 3, fill=color, outline='')
             value = usage_text(record.seconds)
-            value_width = self.font(9, 'bold').measure(value)
+            value_width = self.font(9, 'bold').measure(value) / self.density
             self.line(27, y, record.display, w - 59 - value_width, 9)
             self.line(w - 14, y, value, value_width + 1, 9, 'bold', anchor='e')
             self.create_line(27, y + 11, w - 14, y + 11, fill='#DEE7DB', width=3)
@@ -321,9 +334,11 @@ class Hub(Card):
 
     def __init__(self, app):
         width = min(self.WIDTH, app.root.winfo_screenwidth() - 16)
-        super().__init__(app, width, inset=10, radius=14)
+        super().__init__(app, width, inset=10, radius=14, native=True,
+                         height=self.HEIGHT, minimum=(600, 500), settings_key='hub')
         self.attributes('-topmost', False)
         self.title('小汐 · 功能小屋')
+        self.protocol('WM_DELETE_WINDOW', self.app.close_hub)
         self.current = 'today'
         self._drag = None
         self._last_data = 0.0
@@ -331,17 +346,23 @@ class Hub(Card):
         self._todo_signature = None
         self._category_ids = ()
         self._category_rows = {}
+        self._category_pages = {}
+        self.detail_page = None
+        self._layout_job = None
+        self._today_columns = None
         self.avatar_image = None
         self.body_height = min(self.HEIGHT - 20, self.winfo_screenheight() - 48)
         self.rail_width = 164 if width >= 620 else 148
         self.content_width = max(160, width - 20 - self.rail_width - 44)
         try:
-            image = tk.PhotoImage(file=str(self._asset('menu-avatar.png')))
-            ratio = max(1, math.ceil(max(image.width(), image.height()) / 48))
-            self.avatar_image = image.subsample(ratio, ratio)
-        except tk.TclError:
+            from PIL import Image, ImageTk
+            with Image.open(self._asset('menu-avatar.png')) as image:
+                self.avatar_image = ImageTk.PhotoImage(
+                    image.convert('RGBA').resize((48, 48), Image.Resampling.LANCZOS), master=self)
+        except (ImportError, OSError, tk.TclError):
             pass
         self._build()
+        self.content_density = ContentDensity(self.body)
         self.finish((self.winfo_screenwidth() - width) // 2,
                     (self.winfo_screenheight() - self.body_height - 20) // 2)
         self.bind('<Escape>', lambda event: self.app.close_hub())
@@ -370,7 +391,10 @@ class Hub(Card):
         avatar = tk.Canvas(head, width=48, height=48, bg=SOFT, highlightthickness=0)
         avatar.pack(anchor='w')
         if self.avatar_image is not None:
-            avatar.create_image(24, 24, image=self.avatar_image)
+            avatar._density_item = avatar.create_image(24, 24, image=self.avatar_image)
+            from PIL import Image
+            with Image.open(self._asset('menu-avatar.png')) as image:
+                avatar._density_image = image.convert('RGBA')
         else:
             avatar.create_oval(1, 1, 47, 47, fill='#E1EBDD', outline='')
             avatar.create_text(24, 24, text='汐', fill=ACCENT, font=(UI_FONT, 16, 'bold'))
@@ -413,7 +437,7 @@ class Hub(Card):
                          fg=CAPTION)
         title.pack(side='left', padx=20)
         self._bind_drag(title)
-        text_button(self.topbar, '关闭 ×', self.app.close_hub, quiet=True).pack(side='right', padx=(0, 10))
+        text_button(self.topbar, '收起', self.app.close_hub, quiet=True).pack(side='right', padx=(0, 10))
 
         host = tk.Frame(self.right, bg=CARD)
         host.pack(fill='both', expand=True, padx=(18, 6), pady=(0, 8))
@@ -436,6 +460,59 @@ class Hub(Card):
             self.date_label.configure(wraplength=max(100, event.width - 4))
         if self.context_label is not None:
             self.context_label.configure(wraplength=max(100, event.width - 36))
+        if self._layout_job:
+            self.after_cancel(self._layout_job)
+        self._layout_job = self.after(35, self._adapt_layout)
+
+    def _adapt_layout(self):
+        """Spend extra space on useful content, with readable, bounded controls."""
+        if self._layout_job:
+            self.after_cancel(self._layout_job)
+        self._layout_job = None
+        if not self.winfo_exists():
+            return
+        # Use text metrics rather than assuming the same pixel density on every
+        # monitor. A module must fit its heading, link and two common actions.
+        density = ContentDensity.for_window(self.winfo_width(), self.winfo_height())
+        if hasattr(self, 'content_density'):
+            self.content_density.apply(density)
+        font = tkfont.Font(self, family=UI_FONT, size=round(9 * density))
+        minimum = max(340 * density, font.measure('开始 25 分钟专注') * 2 + 56 * density)
+        columns = 2 if self.content_width >= minimum * 2 + 18 else 1
+        if self.current == 'today':
+            if columns != self._today_columns or density != getattr(self, '_today_density', None):
+                self._today_columns = columns
+                self._today_density = density
+                for index in range(2):
+                    self.today_board.columnconfigure(index, weight=1 if index < columns else 0,
+                                                     uniform='modules' if index < columns else '')
+                # Keep the keyboard traversal in the same order as the visual
+                # reading order; reparenting/rebuilding would also lose focus.
+                for index, frame in enumerate(self.today_modules):
+                    frame.grid(row=index // columns, column=index % columns, sticky='nsew',
+                               padx=(0, round(9 * density)) if columns == 2 and index % 2 == 0 else
+                                    (round(9 * density), 0) if columns == 2 else 0,
+                               pady=(0, round(8 * density)))
+            # Graphs gain height on spacious windows, while text and buttons
+            # retain the system's readable type size rather than being stretched.
+            roomy = min(1.35, max(1.0, self.viewport.winfo_height() / 720)) if columns == 2 else 1
+            self.usage_mini.configure(height=round(134 * roomy * density))
+            for stat in self.stats:
+                stat.configure(height=round(76 * min(roomy, 1.18) * density))
+        elif self.action_host is not None:
+            action_columns = min(3, max(1, int((self.content_width + 12) / (minimum + 12))))
+            for index in range(3):
+                self.action_host.columnconfigure(index, weight=1 if index < action_columns else 0,
+                                                 uniform='actions' if index < action_columns else '')
+            for row in self._category_rows.values():
+                row._density_layout = True
+                row.pack_forget()
+            for index, row in enumerate(self._category_rows.values()):
+                row.grid(row=index // action_columns, column=index % action_columns, sticky='ew',
+                         padx=(0, round(12 * density)) if index % action_columns < action_columns - 1 else 0,
+                         pady=(0, round(8 * density)))
+        if self.detail_page is not None and hasattr(self.detail_page, 'resize'):
+            self.detail_page.resize(self.content_width, density)
 
     def _inside_content(self, widget):
         while widget is not None:
@@ -485,7 +562,7 @@ class Hub(Card):
         self._drag = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
 
     def _move_drag(self, event):
-        if self._drag:
+        if self._drag and self.state() != 'zoomed':
             x = max(0, min(event.x_root - self._drag[0], self.winfo_screenwidth() - self.winfo_width()))
             y = max(0, min(event.y_root - self._drag[1], self.winfo_screenheight() - self.winfo_height()))
             self.geometry(f'+{x}+{y}')
@@ -497,6 +574,7 @@ class Hub(Card):
         widget.bind('<ButtonPress-1>', self._start_drag)
         widget.bind('<B1-Motion>', self._move_drag)
         widget.bind('<ButtonRelease-1>', self._end_drag)
+        widget.bind('<Double-Button-1>', self.toggle_maximize)
 
     def select(self, key):
         if key != 'today' and key not in CATEGORIES:
@@ -509,11 +587,21 @@ class Hub(Card):
         self.refresh()
 
     def _clear_content(self):
+        if self._layout_job:
+            self.after_cancel(self._layout_job)
+            self._layout_job = None
         for child in self.content.winfo_children():
-            child.destroy()
+            if child in self._category_pages.values():
+                child.pack_forget()
+            else:
+                child.destroy()
+        self.detail_page = None
         self.primary = self.date_label = self.fav_host = None
         self.reminder = self.usage_mini = self.todo_host = self.summary = None
         self.context_label = None
+        self.action_host = None
+        self.today_modules = []
+        self._today_columns = None
         self.stats = []
         self._category_rows = {}
         self._category_ids = ()
@@ -534,8 +622,8 @@ class Hub(Card):
                                    fg=MUTED, justify='left', anchor='w', wraplength=self.content_width)
         self.date_label.pack(anchor='w', pady=(3, 0))
 
-    def _section(self, title, link=None, command=None):
-        row = tk.Frame(self.content, bg=CARD)
+    def _section(self, title, link=None, command=None, parent=None):
+        row = tk.Frame(parent or self.content, bg=CARD)
         row.pack(fill='x', pady=(10, 4))
         tk.Label(row, text=title, font=(UI_FONT, 10, 'bold'), bg=CARD, fg=INK).pack(side='left')
         if link:
@@ -557,18 +645,25 @@ class Hub(Card):
         self.current = 'today'
         self._header('今天', '', ('开始 25 分钟专注', self._focus))
         self.stats = self._make_stats(self.content)
-        self._section('我的常用', '编辑常用', self.app.edit_favorites)
-        self.fav_host = tk.Frame(self.content, bg=CARD)
+        self.today_board = tk.Frame(self.content, bg=CARD)
+        self.today_board.pack(fill='x')
+        self.today_modules = [tk.Frame(self.today_board, bg=CARD) for _ in range(4)]
+        for frame in self.today_modules:
+            frame._density_layout = True
+        favorites, reminders, usage, todos = self.today_modules
+        self._section('我的常用', '编辑常用', self.app.edit_favorites, parent=favorites)
+        self.fav_host = tk.Frame(favorites, bg=CARD)
         self.fav_host.pack(fill='x')
         for index in (0, 1):
             self.fav_host.columnconfigure(index, weight=1, uniform='favorites')
-        self.reminder = ReminderCard(self.content, command=lambda: self._open_panel('productivity'))
-        self.reminder.pack(fill='x', pady=(12, 0))
-        self._section('时间花在哪里', '查看全部 ›', self._open_usage)
-        self.usage_mini = UsageMini(self.content, command=self._open_usage)
+        self._section('下次提醒', '管理提醒 ›', lambda: self._open_panel('productivity'), parent=reminders)
+        self.reminder = ReminderCard(reminders, command=lambda: self._open_panel('productivity'))
+        self.reminder.pack(fill='x')
+        self._section('时间花在哪里', '查看全部 ›', self._open_usage, parent=usage)
+        self.usage_mini = UsageMini(usage, command=self._open_usage)
         self.usage_mini.pack(fill='x')
-        self._section('最近待办', '管理待办 ›', lambda: self._open_panel('productivity'))
-        self.todo_host = tk.Frame(self.content, bg=CARD)
+        self._section('最近待办', '管理待办 ›', lambda: self._open_panel('productivity'), parent=todos)
+        self.todo_host = tk.Frame(todos, bg=CARD)
         self.todo_host.pack(fill='x')
         self.summary = SummaryCard(self.content)
         self.summary.pack(fill='x', pady=(14, 10))
@@ -576,12 +671,25 @@ class Hub(Card):
                  font=(UI_FONT, 8), bg=CARD, fg=CAPTION).pack(anchor='w', pady=(0, 8))
         for name, item in self.nav_items.items():
             item.set_selected(name == 'today')
+        self._adapt_layout()
 
     def _show_category(self, key):
         self._clear_content()
         self.current = key
         self._header(CATEGORIES[key][0], CATEGORIES[key][1])
-        text_button(self.content, '打开完整页面 ↗', lambda: self._open_panel(key)).pack(anchor='w', pady=(0, 14))
+        page = self._category_pages.get(key)
+        if page is None:
+            from desktop_pet.pages import build_page
+            page = build_page(self, key)
+            if page is not None:
+                self._category_pages[key] = page
+                self.app.tabs[key] = page
+        if page is not None:
+            self.detail_page = page
+            page.pack(fill='both', expand=True)
+            self._refresh_category()
+            self._adapt_layout()
+            return
         self.action_host = tk.Frame(self.content, bg=CARD)
         self.action_host.pack(fill='x')
         self.context_host = tk.Frame(self.content, bg=CARD)
@@ -598,11 +706,14 @@ class Hub(Card):
                 font=(UI_FONT, 9), justify='left', anchor='w', padx=14, pady=14,
                 wraplength=max(100, self.content_width - 36))
             self.context_label.pack(fill='x')
-        tk.Label(self.content, text='完整页面中可管理更多设置与内容。', bg=CARD,
-                 fg=CAPTION, font=(UI_FONT, 8)).pack(anchor='w', pady=8)
         self._refresh_category()
+        self._adapt_layout()
 
     def _refresh_category(self):
+        if getattr(self, 'detail_page', None) is not None:
+            if hasattr(self.detail_page, 'refresh'):
+                self.detail_page.refresh()
+            return
         actions = self.app.registry.category(self.current)
         ids = tuple(action.id for action in actions)
         if ids != self._category_ids or not self.action_host.winfo_children():
@@ -622,6 +733,8 @@ class Hub(Card):
                 self._category_rows[action.id] = row
         for action in actions:
             self._category_rows[action.id].set_content(action.title, self.app.registry.available(action))
+        if hasattr(self, '_adapt_layout'):
+            self._adapt_layout()
         self._refresh_stats()
         self._refresh_reminder()
         if self.context_label is not None:
@@ -630,13 +743,7 @@ class Hub(Card):
                 names = '、'.join(str(item.get('name', '')) for item in items[:3])
                 text = f'已配置 {len(items)} 个快捷入口\n' + (names or '添加软件、文件夹或网址，让常用操作近一点。')
             elif self.current == 'companion':
-                prefs = self.app.store.get('pet.behavior', {})
-                enabled = [title for name, title in [('breathe', '呼吸'), ('blink', '眨眼'),
-                           ('wings', '翅膀'), ('hair', '头发'), ('mouth', '张嘴')]
-                           if prefs.get(name, True)]
-                mode = ('Live2D · 形象 ' + str(round(getattr(self.app, 'live2d_scale', .8) * 100)) + '%'
-                        if getattr(self.app, 'live2d_mode', False) else '图片形象模式')
-                text = mode + '\n已开启：' + (' · '.join(enabled) if enabled else '无自动行为')
+                text = 'AI 待机 · 循环播放'
             else:
                 text = f'已加载 {len(self.app.plugins.plugins)} 个插件\n数据目录：{self.app.store.directory}'
             self.context_label.configure(text=text)
@@ -661,6 +768,8 @@ class Hub(Card):
         if time.monotonic() - self._last_data > 4:
             self._last_data = time.monotonic()
             self._refresh_data()
+        if hasattr(self, 'content_density'):
+            self.content_density.apply(self.content_density.scale)
 
     def _status_line(self):
         if self.app.store.get('dnd', False):
@@ -750,15 +859,12 @@ class Hub(Card):
             self.refresh()
 
     def _open_usage(self):
-        self.hide()
-        self.app.show_usage_dashboard()
+        self._open_panel('usage')
+        if self.detail_page is not None and hasattr(self.detail_page, 'select_tab'):
+            self.detail_page.select_tab('overview')
 
     def _open_panel(self, category):
-        self.hide()
-        if category == 'usage':
-            self.app.show_usage_dashboard()
-        else:
-            self.app.show_panel(category)
+        self.select(category)
 
     def _open_settings(self):
         self._open_panel('settings')

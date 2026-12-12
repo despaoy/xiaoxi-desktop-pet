@@ -6,7 +6,7 @@ from pathlib import Path
 
 def demo_snapshot():
     now=datetime.now()
-    companion=[('greeting','打招呼'),('blink','眨眨眼'),('stretch','伸个懒腰'),('look','看看周围'),('relax','轻轻放松'),('mouth','嘴型演示'),('idle','恢复待机')]
+    companion=[('greeting','打招呼'),('blink','眨眨眼'),('stretch','伸个懒腰'),('nod','轻轻点头'),('rubEye','揉揉眼睛'),('happy','开心回应'),('look','看看周围'),('relax','轻轻放松'),('mouth','嘴型演示'),('idle','恢复待机')]
     actions=[{'id':'companion.'+key,'title':title,'category':'companion','enabled':True} for key,title in companion]
     actions += [{'id':key,'title':title,'category':'shortcuts','enabled':True} for key,title in [('shortcuts.volume_up','音量增加'),('shortcuts.volume_down','音量降低'),('shortcuts.mute','静音'),('shortcuts.lock','锁定电脑')]]
     return {'version':1,'now':now.isoformat(),'timer':{'minutes':25,'due':(now+timedelta(minutes=18,seconds=42)).isoformat(),'kind':'专注','paused':False},'focused':False,'dnd':False,

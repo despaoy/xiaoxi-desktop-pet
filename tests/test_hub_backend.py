@@ -57,6 +57,33 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(rows[1]['interval'], 0)
         self.assertAlmostEqual((datetime.fromisoformat(rows[1]['due']) - datetime.now()).total_seconds(), 300, delta=2)
 
+    def test_calendar_reminder_pause_and_resume(self):
+        self.backend.execute('reminder.save', {'title':'早安','minutes':30,'repeat':'daily'})
+        row=self.store.get('plugin.productivity.reminders')[0]
+        self.backend.execute('reminder.paused', {'id':row['id'],'paused':True})
+        rows=self.store.get('plugin.productivity.reminders');rows[0]['due']='2020-01-01T09:30:00'
+        self.store.set('plugin.productivity.reminders',rows)
+        self.productivity.tick(datetime.now())
+        self.assertEqual(self.store.get('plugin.productivity.reminders')[0]['due'],'2020-01-01T09:30:00')
+        self.backend.execute('reminder.paused', {'id':row['id'],'paused':False})
+        due=datetime.fromisoformat(self.store.get('plugin.productivity.reminders')[0]['due'])
+        self.assertGreater(due,datetime.now());self.assertEqual((due.hour,due.minute),(9,30))
+
+    def test_scene_rename_and_delete_preserve_stable_links(self):
+        self.backend.execute('shortcut.save',{'name':'旧名','target':self.temp.name})
+        entry=self.shortcuts.items()[0]
+        self.backend.execute('shortcut.save',{'name':'工作','kind':'场景','target':'旧名'})
+        scene=self.shortcuts.items()[1]
+        self.backend.execute('shortcut.save',{'id':entry['id'],'name':'新名','target':self.temp.name})
+        scene=self.shortcuts.items()[1]
+        self.assertEqual(scene['target'],'新名');self.assertEqual(scene['entry_ids'],[entry['id']])
+        with patch('desktop_pet.platform_win.open_target') as opened:
+            self.backend.execute('shortcut.launch',{'id':scene['id']})
+            opened.assert_called_once_with(self.temp.name)
+        self.backend.execute('shortcut.delete',{'id':entry['id']})
+        self.assertEqual(self.shortcuts.items()[0]['entry_ids'],[])
+        with self.assertRaises(ValueError):self.backend.execute('shortcut.launch',{'id':scene['id']})
+
     def test_timer_intents_do_not_toggle_twice(self):
         self.backend.execute('timer.start', {'minutes': 25})
         for _ in range(2):
@@ -91,6 +118,44 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.usage.continuous, 0)
         with self.assertRaises(ValueError):
             self.backend.execute('usage.category', {'id': 'chrome', 'category': 'unknown'})
+
+    def test_usage_scope_keeps_history_and_filters_every_summary(self):
+        from desktop_pet import apps
+        day = datetime.now().date().isoformat()
+        self.store.add_usage(day, 'chrome', 120)
+        self.store.add_usage(day, 'steam', 600)
+        self.backend.execute('usage.scope', {'scope': 'screen'})
+        with patch('desktop_pet.hub_backend.current_screen_entries', return_value=[apps.ENTRIES['chrome'], apps.ENTRIES['wechat']]):
+            data = self.backend._usage()
+        self.assertEqual(data['total'], 120)
+        self.assertEqual(data['daily'][0]['seconds'], 120)
+        self.assertEqual(sum(r['seconds'] for r in data['categories']), 120)
+        self.assertEqual({r['id'] for r in data['records']}, {'chrome', 'wechat'})
+        self.backend.execute('usage.scope', {'scope': 'all'})
+        self.assertEqual(self.backend._usage()['total'], 720)
+        self.assertEqual(self.store.usage_total(day), 720)
+        with self.assertRaises(ValueError):
+            self.backend.execute('usage.scope', {'scope': 'invalid'})
+
+    def test_retired_panel_route_is_not_available(self):
+        with self.assertRaises(ValueError):
+            self.backend.execute('legacy.open', {'page': 'settings'})
+
+    def test_image_preferences_validate_and_preserve_existing_data(self):
+        self.app.live2d_mode = False
+        self.backend.execute('settings.accent', {'color': '#123ABC'})
+        self.assertEqual(self.store.get('accent'), '#123ABC')
+        with self.assertRaises(ValueError):
+            self.backend.execute('settings.accent', {'color': 'invalid'})
+        self.store.set('skin_path', 'existing.png')
+        with self.assertRaises(ValueError):
+            self.backend.execute('settings.skin', {'path': 'missing.png'})
+        self.assertEqual(self.store.get('skin_path'), 'existing.png')
+        self.backend.execute('settings.skin', {'path': None})
+        self.assertIsNone(self.store.get('skin_path'))
+        self.app.live2d_mode = True
+        with self.assertRaises(ValueError):
+            self.backend.execute('settings.skin', {'path': None})
 
     def test_validation_no_arbitrary_mutation(self):
         for command, payload in [('store.set', {'key': 'x'}), ('timer.start', {'minutes': float('nan')}), ('timer.start', {'minutes': True}), ('todo.toggle', {'id': 'missing', 'done': True}), ('settings.favorites', {'ids': [{}]}), ('settings.behavior', {'key': '__dict__', 'enabled': True}), ('usage.range', {'days': True})]:
@@ -139,6 +204,12 @@ class HostTests(unittest.TestCase):
         self.host.handle(message)
         self.host.backend.execute.assert_called_once()
         self.assertEqual(self.host.outgoing.get(), self.host.outgoing.get())
+
+    def test_context_editor_request_survives_hub_startup(self):
+        self.host.show('focus',editor='reminder')
+        self.host.refresh=Mock()
+        self.host.handle({'event':'ready'})
+        self.assertEqual(self.host.outgoing.get(),{'event':'show','page':'focus','editor':'reminder'})
 
     def test_errors_are_acknowledged_not_silent(self):
         self.host.backend.execute.side_effect = ValueError('invalid')

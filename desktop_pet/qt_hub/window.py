@@ -5,13 +5,13 @@ import uuid
 import weakref
 from datetime import datetime
 from PySide6.QtCore import Qt, QTimer, QRectF, QPoint
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QShortcut, QKeySequence
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QShortcut, QKeySequence, QIcon
 from PySide6.QtWidgets import (QApplication,QWidget,QHBoxLayout,QVBoxLayout,QScrollArea,
     QStackedWidget,QButtonGroup,QFrame,QLineEdit,QTextEdit,QPlainTextEdit,QComboBox,
     QSpinBox,QDoubleSpinBox,QAbstractSpinBox,QDialog,QDialogButtonBox,QListWidget,QListWidgetItem,
-    QMessageBox,QSizePolicy)
+    QMessageBox,QSizePolicy,QAbstractItemView)
 from shiboken6 import isValid
-from .common import button,label,Card,Scene,duration,CardColumns
+from .common import button,label,Card,Scene,duration,CardColumns,BASE
 from .pages import HomePage,InteractionPage,UsagePage,SettingsPage
 from .productivity import FocusPage,ShortcutsPage
 
@@ -67,7 +67,8 @@ class HubWindow(QWidget):
     def __init__(self,send_command,on_hide=None,preview=False):
         super().__init__();self.send_command=send_command;self.on_hide=on_hide;self.preview=preview
         self.snapshot={};self.pending={};self.pending_keys={};self.dialogs=[];self.drag_origin=None;self.last_editing=False;self.suspended_dialogs=[]
-        self.setObjectName('cozyRoot');self.setWindowTitle('小汐的小屋');self.setWindowFlags(Qt.WindowType.Window|Qt.WindowType.FramelessWindowHint)
+        self.setObjectName('cozyRoot');self.setWindowTitle('小汐的小屋');self.setWindowFlags(Qt.WindowType.Window|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowMinimizeButtonHint)
+        self.setWindowIcon(QIcon(str(BASE/'assets/ui/app-icon.ico')))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground);self.setStyleSheet(STYLE)
         self.setFont(QFont('Microsoft YaHei UI',10))
         screen=QApplication.primaryScreen().availableGeometry();self.resize(min(1120,screen.width()-24),min(790,screen.height()-24));self.setMinimumSize(min(680,screen.width()-24),min(460,screen.height()-24))
@@ -76,6 +77,8 @@ class HubWindow(QWidget):
         head=QHBoxLayout();title=label('小汐的小屋','title');head.addWidget(title);head.addStretch()
         all_actions=button('全部操作','tools');all_actions.clicked.connect(self.show_actions);head.addWidget(all_actions)
         self.history_button=button('通知记录','bell');self.history_button.clicked.connect(self.show_history);head.addWidget(self.history_button)
+        self.minimize_button=button('最小化','minimize');self.minimize_button.setToolTip('最小化到任务栏，点击任务栏图标恢复')
+        self.minimize_button.clicked.connect(self.showMinimized);head.addWidget(self.minimize_button)
         close=button('收起','close');close.clicked.connect(self.close);head.addWidget(close);outer.addLayout(head)
         body=QHBoxLayout();body.setSpacing(18);nav=QWidget();nav.setFixedWidth(156);nl=QVBoxLayout(nav);nl.setContentsMargins(0,7,0,0);nl.setSpacing(7)
         self.nav_group=QButtonGroup(self);self.nav_buttons={};self.page_names=[x[0] for x in PAGES]
@@ -204,10 +207,19 @@ class HubWindow(QWidget):
         except (ValueError,KeyError,TypeError):return 0
 
     def edit_favorites(self):
-        d=QDialog(self);d.setWindowTitle('编辑常用操作');d.resize(500,430);l=QVBoxLayout(d);l.addWidget(label('最多选择四项；顺序沿用动作列表。','muted'))
+        d=QDialog(self);d.setWindowTitle('编辑常用操作');d.resize(500,430);l=QVBoxLayout(d);l.addWidget(label('最多选择四项；拖动调整顺序，主页和收藏快捷键同步使用。','muted'))
         box=QListWidget();l.addWidget(box)
-        for a in self.snapshot.get('actions',[]):
+        box.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        selected=self.snapshot.get('favorites',[])
+        actions=self.snapshot.get('actions',[])
+        actions=sorted(actions,key=lambda a:selected.index(a['id']) if a['id'] in selected else len(selected))
+        for a in actions:
             item=QListWidgetItem(a['title']);item.setData(Qt.ItemDataRole.UserRole,a['id']);item.setFlags(item.flags()|Qt.ItemFlag.ItemIsUserCheckable);item.setCheckState(Qt.CheckState.Checked if a['id'] in self.snapshot.get('favorites',[]) else Qt.CheckState.Unchecked);box.addItem(item)
+        count=label('','muted');l.addWidget(count)
+        def selected_count(*_):
+            total=sum(box.item(i).checkState()==Qt.CheckState.Checked for i in range(box.count()))
+            count.setText(f'已选 {total} / 4'+('，请取消多选的项目' if total>4 else ''))
+        box.itemChanged.connect(selected_count);selected_count()
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);l.addWidget(buttons);buttons.rejected.connect(d.reject)
         def save():
             ids=[box.item(i).data(Qt.ItemDataRole.UserRole) for i in range(box.count()) if box.item(i).checkState()==Qt.CheckState.Checked]
@@ -235,6 +247,11 @@ class HubWindow(QWidget):
         for dialog in self.suspended_dialogs:
             if isValid(dialog):dialog.show()
         self.suspended_dialogs=[]
+
+    def restore(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
 
     def show_history(self):
         d=QDialog(self);d.setWindowTitle('通知记录');d.resize(580,480);l=QVBoxLayout(d);l.addWidget(label('免打扰期间的提醒也会保留在这里。','muted'));history=QListWidget();l.addWidget(history)

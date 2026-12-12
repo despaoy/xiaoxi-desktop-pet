@@ -9,7 +9,7 @@ import threading
 import time
 import traceback
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog, filedialog
+from tkinter import ttk, messagebox, simpledialog
 
 from desktop_pet.storage import Store
 from desktop_pet.plugin_api import PluginManager
@@ -20,6 +20,8 @@ from desktop_pet.live2d_host import Live2DHost
 from desktop_pet.actions import ActionRegistry, CATEGORIES
 from desktop_pet.navigation import Navigation
 from desktop_pet.services import AppState, NotificationService
+from desktop_pet import windowing
+from desktop_pet.paths import user_data_home, migrate_legacy_data
 
 BASE = Path(__file__).resolve().parent.parent
 if getattr(sys, 'frozen', False):
@@ -27,18 +29,17 @@ if getattr(sys, 'frozen', False):
     APP_HOME = Path(sys.executable).resolve().parent
 else:
     APP_HOME = BASE
-DATA_HOME = APP_HOME / 'data'
+DATA_HOME = user_data_home() if getattr(sys, 'frozen', False) else APP_HOME / 'data'
 
 
 class App(Navigation):
     @property
     def focused(self):
-        # Legacy plugin attribute stays available while state has one owner.
-        return self.state.focused if hasattr(self, "state") else getattr(self, "_focused", False)
+        return self.state.focused if hasattr(self, 'state') else getattr(self, '_focused', False)
 
     @focused.setter
     def focused(self, value):
-        if hasattr(self, "state"):
+        if hasattr(self, 'state'):
             self.state.set_focused(value)
         else:
             self._focused = bool(value)
@@ -68,12 +69,13 @@ class App(Navigation):
         self.tray = None
         self.show_event = None
         self.show_thread = None
+        self.exit_event = None
+        self.exit_thread = None
         self.show_stop = threading.Event()
         self.show_requests = queue.Queue()
         self.panel = None
         self.bubble = None
         self.notifications = NotificationService(self.store, self.state)
-        # Compatibility aliases for companion suppression and history views.
         self.queue = self.notifications.queue
         self.history = self.notifications.history
         self.hotkey = platform_win.Hotkey(self.store.get('navigation.favorite_hotkeys', False)) if not smoke else None
@@ -96,7 +98,7 @@ class App(Navigation):
         except Exception:
             logging.exception('Invalid custom language; using defaults')
             self.dialogue = Dialogue(BASE/'assets/language/zh-CN.json')
-        if not self.live2d_mode and 'companion' in self.plugins.plugins:
+        if not self.live2d_mode and not smoke and 'companion' in self.plugins.plugins:
             try:
                 from desktop_pet.smooth_motion import SmoothPlayer
             except ImportError as exc:
@@ -156,6 +158,13 @@ class App(Navigation):
             self.root.after(1000, self.tick)
             self.root.after(100, self.poll_hotkey)
             self.root.after(1500,lambda:self.react('greeting'))
+        if getattr(sys, 'frozen', False) and not smoke:
+            updater = APP_HOME.parent.parent / 'update-desktop.ps1'
+            if updater.is_file():
+                import subprocess
+                subprocess.Popen(['powershell.exe', '-NoProfile', '-NonInteractive',
+                                  '-ExecutionPolicy', 'Bypass', '-File', str(updater), '-Auto'],
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
         self.start_show_listener()
         self.start_tray()
         if not self.store.get('welcomed', False):
@@ -179,13 +188,23 @@ class App(Navigation):
                   lambda: self.show_requests.put(True)),
             daemon=True)
         self.show_thread.start()
+        self.exit_event = platform_win.create_show_event(platform_win.EXIT_EVENT_NAME)
+        if self.exit_event:
+            self.exit_thread = threading.Thread(
+                target=platform_win.wait_show_event,
+                args=(self.exit_event, self.show_stop, lambda: self.show_requests.put('exit')),
+                daemon=True)
+            self.exit_thread.start()
         self.root.after(250, self.poll_show_requests)
 
     def poll_show_requests(self):
         requested = False
         while True:
             try:
-                self.show_requests.get_nowait()
+                command = self.show_requests.get_nowait()
+                if command == 'exit':
+                    self.close()
+                    return
                 requested = True
             except queue.Empty:
                 break
@@ -205,12 +224,24 @@ class App(Navigation):
             from desktop_pet.tray import Tray
             self.tray = Tray(self)
             self.root.after(250, self.tray.poll)
+            self.root.after(1500, self.verify_tray)
             if self.background:
                 self.root.after(1800, lambda: self.tray and self.tray.notify(
                     '小汐在后台运行；双击桌面快捷方式即可显示角色和小屋。'))
         except Exception:
             logging.exception('Tray unavailable')
             self.tray = None
+            if self.background:
+                self.background = False
+                self.root.after(300, lambda: (self.set_pet_hidden(False), self.show_hub()))
+
+    def verify_tray(self):
+        visible = bool(self.tray and self.tray.icon.visible)
+        logging.info('System tray visible=%s', visible)
+        if not visible and self.background:
+            self.background = False
+            self.set_pet_hidden(False)
+            self.show_hub()
 
     def load_skin(self):
         path = self.store.get('skin_path')
@@ -299,6 +330,8 @@ class App(Navigation):
             return
         for event in host.events():
             name = event.get('event')
+            if 'hwnd' in event:
+                self.live2d_window_id = int(event['hwnd'])
             if 'x' in event and 'y' in event:
                 # Hidden Tk pet remains the anchor for existing plugin bubbles.
                 self.pet_x, self.pet_y = int(event['x']), int(event['y'])
@@ -373,7 +406,8 @@ class App(Navigation):
                     scale=self.live2d_scale, visible=not self.pet_hidden,
                     dnd=self.store.get('dnd', False),
                     speechEnabled=self.store.get('companion.speech', True),
-                    notificationBusy=bool(self.bubble or self.queue), editing=editing or bool(getattr(self, 'qt_hub_editing', False)),
+                    notificationBusy=bool(self.bubble or self.queue),
+                    editing=editing or bool(getattr(self, 'qt_hub_editing', False)),
                     actionLines=self.dialogue.data.get('actions', {}))
 
     def handle_tray(self, action):
@@ -532,58 +566,63 @@ class App(Navigation):
 
     def show_tooltip(self):
         self.hover_job = None
-        upcoming = [x for x in self.store.get('plugin.productivity.reminders',[]) if not x['done']]
-        upcoming.sort(key=lambda x:x['due'])
-        text = self.status_summary()
-        if upcoming:
-            text += '\n下次提醒：' + upcoming[0]['title'] + ' ' + datetime.fromisoformat(upcoming[0]['due']).strftime('%H:%M')
+        minutes = int(self.store.usage_total(datetime.now().date().isoformat()) // 60)
         self.tooltip = tk.Toplevel(self.root)
-        self.tooltip.overrideredirect(True)
-        self.tooltip.attributes('-topmost',True)
-        tk.Label(self.tooltip,text=text,bg='#273149',fg='white',padx=12,pady=9,font=('Microsoft YaHei UI',10)).pack()
-        self.tooltip.bind('<Button-1>', lambda e:self.show_panel('usage'))
-        self.tooltip.geometry(f'+{max(0,self.pet_x-150)}+{max(0,self.visual_top()-65)}')
+        self.draw_usage_bubble(self.tooltip, minutes)
+        self.tooltip.bind('<Button-1>', lambda e: self.show_panel('usage'))
+
+    def draw_usage_bubble(self, window, minutes):
+        import tkinter.font as tkfont
+        window.withdraw()
+        window.overrideredirect(True)
+        window.attributes('-topmost', True)
+        key = '#01fe02' if platform_win.IS_WINDOWS else '#fffaf5'
+        if platform_win.IS_WINDOWS:
+            window.attributes('-transparentcolor', key)
+        font = tkfont.Font(root=window, family='Microsoft YaHei UI', size=11)
+        label = f'已用 {minutes} 分钟'
+        pad = max(10, font.metrics('linespace') // 2)
+        width = font.measure(label) + 4 * pad
+        height = font.metrics('linespace') + 2 * pad
+        tail = pad
+        cx = self.pet_x + self.pet_width // 2
+        top = self.visual_top()
+        below = top < height + tail + 3
+        x = max(0, min(cx - width // 2, self.root.winfo_screenwidth() - width))
+        y = top + self.pet_height if below else top - height - tail
+        y = max(0, min(y, self.root.winfo_screenheight() - height - tail))
+        tip = max(2 * pad, min(width - 2 * pad, cx - x))
+        c = tk.Canvas(window, width=width, height=height+tail, bg=key, highlightthickness=0)
+        c.pack()
+        # Draw at high resolution so small corners and the pointer remain smooth.
+        from PIL import Image, ImageDraw, ImageTk
+        factor = 4
+        im = Image.new('RGBA', (width*factor, (height+tail)*factor))
+        dr = ImageDraw.Draw(im)
+        for offset, color in [(2, '#d8cce2'), (0, '#aa94b6'), (-1, '#fffaf5')]:
+            inset = 3 if offset == -1 else 2
+            a = tail if below else 0
+            dy = max(0, offset)
+            box = (inset*factor,(a+inset+dy)*factor,(width-inset)*factor,(a+height-inset+dy)*factor)
+            dr.rounded_rectangle(box, radius=pad*factor, fill=color)
+            edge = a+inset+3 if below else a+height-inset-3
+            point = 2 if below else height+tail-3
+            dr.polygon([(int(xx*factor),int(yy*factor)) for xx,yy in
+                        [(tip-pad+inset,edge+dy),(tip,point+dy+(1 if below else -1)*(inset-2)),(tip+pad-inset,edge+dy)]],fill=color)
+        im = im.resize((width,height+tail),Image.Resampling.LANCZOS)
+        if platform_win.IS_WINDOWS:
+            # Tk color-key transparency cannot display partial alpha on Windows.
+            im.putalpha(im.getchannel('A').point(lambda value: 255 if value >= 128 else 0))
+        c.art = ImageTk.PhotoImage(im,master=c)
+        c.create_image(0,0,anchor='nw',image=c.art)
+        c.create_text(width/2,(tail if below else 0)+height/2,text=label,font=font,fill='#523f5e')
+        c.label_font = font
+        window.geometry(f'+{x}+{y}')
+        window.deiconify()
 
     def show_panel(self, tab=None):
-        self.leave()
-        if self.panel is None or not self.panel.winfo_exists():
-            self.panel = tk.Toplevel(self.root)
-            self.panel.title('小汐 · 你的桌面助手')
-            self.panel.geometry('920x740')
-            self.panel.minsize(780,630)
-            self.panel.configure(bg=BG)
-            self.panel.protocol('WM_DELETE_WINDOW', self.panel.withdraw)
-            top = ttk.Frame(self.panel,padding=(25,20,25,8))
-            top.pack(fill='x')
-            ttk.Label(top,text='小汐  /  DESKTOP COMPANION',style='Title.TLabel').pack(anchor='w')
-            ttk.Label(top,text='轻一点的陪伴，多一点的效率。数据只保存在本机。',style='Muted.TLabel').pack(anchor='w',pady=6)
-            self.notebook = ttk.Notebook(self.panel)
-            self.notebook.pack(fill='both',expand=True,padx=18,pady=8)
-            self.plugins.call('build', self.notebook)
-            self.build_settings()
-            for index, (key, (label, _)) in enumerate(CATEGORIES.items()):
-                if key not in self.tabs:
-                    frame = ttk.Frame(self.notebook, padding=24)
-                    ttk.Label(frame,text='此功能插件已停用，可在宠物与设置中启用。').pack()
-                    self.tabs[key] = frame
-                self.notebook.insert(index, self.tabs[key], text=label)
-            bottom = ttk.Frame(self.panel,padding=(20,5,20,16))
-            bottom.pack(fill='x')
-            ttk.Label(bottom,text='用一句话设置 · 本地规则识别（不联网、不调用模型）',style='Muted.TLabel').pack(anchor='w')
-            line = ttk.Frame(bottom)
-            line.pack(fill='x',pady=5)
-            self.command_entry = ttk.Entry(line)
-            self.command_entry.pack(side='left',fill='x',expand=True,padx=(0,8))
-            self.command_entry.bind('<Return>',lambda e:self.command())
-            ttk.Button(line,text='执行设置',style='Accent.TButton',command=self.command).pack(side='right')
-            self.command_status = ttk.Label(bottom,text='例：每小时提醒我休息 / 添加待办 买牛奶 / 开始25分钟专注',wraplength=790,style='Muted.TLabel')
-            self.command_status.pack(anchor='w')
-        self.panel.deiconify()
-        self.panel.lift()
-        if tab in self.tabs:
-            self.notebook.select(self.tabs[tab])
-        self.plugins.call('refresh')
-        self.refresh_navigation()
+        """Keep existing plugin/menu callers on the single home window."""
+        return self.show_hub(tab)
 
     def command(self):
         text = self.command_entry.get().strip()
@@ -594,123 +633,21 @@ class App(Navigation):
         if not result.startswith(('未完成','暂时')):
             self.command_entry.delete(0,'end')
 
-    def build_settings(self):
-        frame = ttk.Frame(self.notebook,padding=20)
-        self.notebook.add(frame,text='宠物与设置')
-        self.tabs['settings'] = frame
-        heading(frame,'你的桌宠，你来决定','插件可增加功能面板、菜单、指令和定时处理。启用 / 停用将在重新启动后生效。')
-        self.plugin_tree = table(frame,['插件','版本','状态'],[210,90,320])
-        self.plugin_tree.configure(height=4)
-        for record in self.plugins.records:
-            self.plugin_tree.insert('', 'end',iid=record['id'],values=(record['name'],record.get('version','—'),record['status']))
-        buttons(frame,[('启用 / 停用',self.toggle_plugin),('插件说明',self.plugin_info),('打开插件文件夹',lambda:platform_win.open_target(BASE/'plugins'))])
-        if not self.live2d_mode:
-            buttons(frame,[('选择 PNG 外观',self.select_skin),('恢复原创外观',self.reset_skin),('选择配色',self.choose_accent)])
-        buttons(frame,[('免打扰 开/关',self.toggle_dnd)])
-        buttons(frame,[('通知记录',self.show_history),('打开数据文件夹',lambda:platform_win.open_target(self.store.directory)),('退出程序',self.close)])
-        buttons(frame,[('编辑常用操作',self.edit_favorites),('返回功能小屋',self.show_hub)])
-        behavior = ttk.LabelFrame(frame,text='自动行为',padding=6); behavior.pack(fill='x',pady=6)
-        values = self.store.get('pet.behavior', {})
-        for i,(key,title) in enumerate([('breathe','呼吸'),('blink','眨眼'),('wings','翅膀'),('hair','头发'),('mouth','偶尔张嘴'),('actions','自然小动作')]):
-            variable = tk.BooleanVar(value=values.get(key,True))
-            def save_behavior(k=key,v=variable):
-                prefs=self.store.get('pet.behavior',{}); prefs[k]=v.get(); self.store.set('pet.behavior',prefs)
-            ttk.Checkbutton(behavior,text=title,variable=variable,command=save_behavior).grid(row=0,column=i,sticky='w')
-        speech = tk.BooleanVar(value=self.store.get('companion.speech',True))
-        ttk.Checkbutton(behavior,text='互动短句',variable=speech,command=lambda:self.store.set('companion.speech',speech.get())).grid(row=1,column=0,columnspan=2,sticky='w')
-        favorite_keys = tk.BooleanVar(value=self.store.get('navigation.favorite_hotkeys',False))
-        ttk.Checkbutton(behavior,text='Ctrl+Alt+1～4 执行对应常用操作（重启生效）',variable=favorite_keys,
-            command=lambda:self.store.set('navigation.favorite_hotkeys',favorite_keys.get())).grid(row=1,column=2,columnspan=4,sticky='w')
-        if self.live2d_mode:
-            ttk.Label(behavior,text='形象大小').grid(row=2,column=0,sticky='w',pady=(6,0))
-            size = ttk.Combobox(behavior,state='readonly',values=['70%','80%','90%','100%'],width=8)
-            current = f'{int(round(self.live2d_scale*100))}%'
-            if current not in size['values']:
-                current = '80%'
-            size.set(current)
-            size.grid(row=2,column=1,sticky='w',pady=(6,0))
-            def save_scale(event=None):
-                value = int(size.get().rstrip('%'))/100
-                old_w, old_h = self.pet_width, self.pet_height
-                self.live2d_scale = value
-                self.store.set('live2d.scale',value)
-                new_w, new_h = self.live2d_size()
-                new_x = self.pet_x + (old_w - new_w)//2
-                new_y = self.pet_y + (old_h - new_h)
-                new_x = max(0, min(new_x, self.root.winfo_screenwidth() - new_w))
-                new_y = max(0, min(new_y, self.root.winfo_screenheight() - new_h))
-                self.pet_width, self.pet_height = new_w, new_h
-                self.pet_x, self.pet_y = new_x, new_y
-                self.pet.geometry(f'{new_w}x{new_h}+{new_x}+{new_y}')
-                if self.live2d:
-                    self.live2d.resize((new_w, new_h), (new_x, new_y))
-                self.store.set('pet_position',[new_x,new_y])
-                logging.info('Live2D scale set to %.2f, window %sx%s', value, new_w, new_h)
-            size.bind('<<ComboboxSelected>>',save_scale)
-            ttk.Label(behavior,text='即时生效；觉得大可以选 70%。',
-                      style='Muted.TLabel').grid(row=2,column=2,columnspan=4,
-                                                 sticky='w',padx=8,pady=(6,0))
-        self.startup_var = tk.BooleanVar(value=platform_win.startup_enabled())
-        def save_startup():
-            if not self.set_startup_enabled(self.startup_var.get()):
-                self.startup_var.set(platform_win.startup_enabled())
-        ttk.Checkbutton(
-            behavior,
-            text='开机自启（后台运行，显示托盘）' if self.live2d_mode else '开机自启',
-            variable=self.startup_var, command=save_startup
-        ).grid(row=3,column=0,columnspan=4,sticky='w',pady=(6,0))
-        choices = self.registry.category('companion')
-        if choices:
-            ttk.Label(frame,text='双击角色时执行').pack(anchor='w')
-            choice = ttk.Combobox(frame,state='readonly',values=[a.title for a in choices])
-            current = self.store.get('navigation.double_click','companion.greeting')
-            choice.current(next((i for i,a in enumerate(choices) if a.id==current),0))
-            choice.pack(anchor='w')
-            choice.bind('<<ComboboxSelected>>',lambda e:self.store.set('navigation.double_click',choices[choice.current()].id))
-        hotkey = 'Ctrl + Alt + P' if self.hotkey and self.hotkey.registered else '快捷键未注册（可能被占用）；单击角色仍可打开'
-        ttk.Label(frame,text='呼出面板：' + hotkey + '\n关闭面板后桌宠继续运行；在右键菜单中退出。\n插件是本地 Python 代码，具有当前用户权限。请只放入你信任的插件。',style='Muted.TLabel',wraplength=720).pack(anchor='w',pady=8)
-
-    def toggle_plugin(self):
-        selected = self.plugin_tree.selection()
-        if not selected:
-            return
-        plugin_id = selected[0]
-        disabled = self.store.get('disabled_plugins',[])
-        if plugin_id in disabled:
-            disabled.remove(plugin_id)
-        else:
-            disabled.append(plugin_id)
-        self.store.set('disabled_plugins',disabled)
-        values = list(self.plugin_tree.item(plugin_id,'values'))
-        values[2] = '待重启：停用' if plugin_id in disabled else '待重启：启用'
-        self.plugin_tree.item(plugin_id,values=values)
-
-    def plugin_info(self):
-        selected = self.plugin_tree.selection()
-        if selected:
-            record = next(x for x in self.plugins.records if x['id']==selected[0])
-            messagebox.showinfo(record['name'],record.get('description','')+'\n\n使用能力：\n'+'\n'.join(record.get('permissions',[]))+'\n\n能力声明用于说明，不是操作系统沙箱。',parent=self.panel)
-
-    def select_skin(self):
-        path = filedialog.askopenfilename(parent=self.panel,filetypes=[('PNG 图片','*.png')])
-        if path:
-            try:
-                tk.PhotoImage(file=path)
-            except tk.TclError:
-                messagebox.showerror('无法读取图片','请选择有效 PNG 图片。',parent=self.panel)
-                return
-            self.store.set('skin_path',path)
-            self.load_skin()
-
-    def reset_skin(self):
-        self.store.set('skin_path',None)
-        self.custom_image = None
-
-    def choose_accent(self):
-        from tkinter.colorchooser import askcolor
-        color = askcolor(self.store.get('accent','#778EE3'),parent=self.panel,title='选择头发和配饰颜色')[1]
-        if color:
-            self.store.set('accent',color)
+    def set_live2d_scale(self, value):
+        value = min(1.25, max(0.5, float(value)))
+        old_w, old_h = self.pet_width, self.pet_height
+        self.live2d_scale = value
+        self.store.set('live2d.scale', value)
+        new_w, new_h = self.live2d_size()
+        new_x = max(0, min(self.pet_x + (old_w - new_w) // 2, self.root.winfo_screenwidth() - new_w))
+        new_y = max(0, min(self.pet_y + old_h - new_h, self.root.winfo_screenheight() - new_h))
+        self.pet_width, self.pet_height = new_w, new_h
+        self.pet_x, self.pet_y = new_x, new_y
+        self.pet.geometry(f'{new_w}x{new_h}+{new_x}+{new_y}')
+        if self.live2d:
+            self.live2d.resize((new_w, new_h), (new_x, new_y))
+        self.store.set('pet_position', [new_x, new_y])
+        logging.info('Live2D scale set to %.2f, window %sx%s', value, new_w, new_h)
 
     def toggle_dnd(self):
         value = not self.state.dnd
@@ -759,12 +696,6 @@ class App(Navigation):
         self.bubble = bubble
         bubble.overrideredirect(True)
         bubble.attributes('-topmost',True)
-        body_frame = ttk.Frame(bubble,padding=15)
-        body_frame.pack(fill='both',expand=True)
-        ttk.Label(body_frame,text=title,font=('Microsoft YaHei UI',12,'bold')).pack(anchor='w')
-        ttk.Label(body_frame,text=body,wraplength=280).pack(anchor='w',pady=8)
-        row = ttk.Frame(body_frame)
-        row.pack(fill='x')
         def close(callback=None):
             if self.bubble is bubble:
                 self.bubble = None
@@ -774,6 +705,20 @@ class App(Navigation):
                 if callback:
                     safe(self.pet,callback)
                 self.root.after(200,self.next_bubble)
+        if title == '应用使用提醒' and not actions:
+            import re
+            match = re.search(r'今日已使用 (\d+) 分钟。$', body)
+            if match:
+                self.draw_usage_bubble(bubble, int(match.group(1)))
+                bubble.bind('<Button-1>', lambda e: close())
+                bubble.after(6500, close)
+                return
+        body_frame = ttk.Frame(bubble,padding=15)
+        body_frame.pack(fill='both',expand=True)
+        ttk.Label(body_frame,text=title,font=('Microsoft YaHei UI',12,'bold')).pack(anchor='w')
+        ttk.Label(body_frame,text=body,wraplength=280).pack(anchor='w',pady=8)
+        row = ttk.Frame(body_frame)
+        row.pack(fill='x')
         for label,callback in actions or []:
             ttk.Button(row,text=label,command=lambda cb=callback:close(cb)).pack(side='left',padx=2)
         ttk.Button(row,text='关闭',command=close).pack(side='right')
@@ -803,6 +748,12 @@ class App(Navigation):
             host.close()
             self.qt_hub_host = None
         self.show_stop.set()
+        if self.exit_thread:
+            self.exit_thread.join(timeout=0.5)
+            self.exit_thread = None
+        if self.exit_event:
+            platform_win.close_show_event(self.exit_event)
+            self.exit_event = None
         if self.show_thread:
             self.show_thread.join(timeout=0.5)
             self.show_thread = None
@@ -819,14 +770,22 @@ class App(Navigation):
         self.store.set('pet_position',[self.pet_x,self.pet_y])
         if self.hotkey:
             self.hotkey.close()
+        for job in self.root.tk.call('after', 'info'):
+            # Leave callback commands owned by child widgets for their normal
+            # destroy cleanup; cancelling them through root deletes them twice.
+            self.root.tk.call('after', 'cancel', job)
+        self.root.update_idletasks()
         self.store.close()
         self.root.destroy()
 
 
 def main():
+    windowing.initialize()
     parser = argparse.ArgumentParser()
     parser.add_argument('--smoke',action='store_true')
     parser.add_argument('--data-dir')
+    parser.add_argument('--quit', action='store_true', help='保存并关闭运行中的小汐，供更新程序使用')
+    parser.add_argument('--check-runtime', help=argparse.SUPPRESS)
     frozen = bool(getattr(sys, 'frozen', False))
     parser.add_argument('--live2d', action='store_true', default=frozen,
                         help='使用真实 Live2D 透明窗口（试用）')
@@ -836,6 +795,12 @@ def main():
     parser.add_argument('--background', action='store_true',
                         help='后台启动：只显示托盘，不显示角色')
     args = parser.parse_args()
+    if args.check_runtime:
+        from desktop_pet.diagnostics import check_runtime
+        raise SystemExit(0 if check_runtime(args.check_runtime) else 1)
+    if args.quit:
+        platform_win.request_exit()
+        return
     if args.background and not args.live2d:
         parser.error('--background 需要 --live2d（托盘由渲染进程提供）')
     directory = Path(args.data_dir) if args.data_dir else DATA_HOME
@@ -850,21 +815,34 @@ def main():
                     logging.info('Existing instance asked to show; exiting second launch')
                     return
                 raise RuntimeError('桌宠已经在运行，请双击桌面快捷方式或按 Ctrl+Alt+P 打开面板。')
+        if frozen and not args.data_dir:
+            migrated = migrate_legacy_data(directory, [APP_HOME / 'data', APP_HOME.parent.parent / 'data'])
+            if migrated:
+                logging.info('Migrated legacy user data from %s', migrated)
         app = App(directory,args.smoke,live2d=args.live2d,
                   live2d_no_sandbox=args.live2d_no_sandbox,
                   background=args.background)
         if args.home:
             app.show_hub()
         if args.smoke:
-            app.show_panel()
+            for category in CATEGORIES:
+                app.show_panel(category)
+                app.root.update()
             app.root.update()
             expected = {'usage','shortcuts','productivity','settings'}
             assert expected.issubset(app.tabs), app.tabs
             if 'companion' in app.plugins.plugins:
                 assert 'companion' in app.tabs
-                assert app.sprite and len(app.sprite.frames)>=16
+                if app.sprite:
+                    assert len(app.sprite.frames)>=16
                 app.react('success',force=True)
             assert all(r['status']=='运行中' for r in app.plugins.records), app.plugins.records
+            app.show_usage_dashboard()
+            for view in ('screen', 'all'):
+                app.usage_dashboard.scope.set(view)
+                app.usage_dashboard.refresh()
+                app.root.update()
+            app.hub.hide()
             app.plugins.call('tick',datetime.now())
             app.notify('测试提醒','通知组件能够正常创建。')
             app.root.update()

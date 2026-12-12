@@ -2,10 +2,7 @@
 import math
 
 SHORTCUT_LABELS = {
-    'companion.greeting': '打招呼', 'companion.blink': '眨眨眼',
-    'companion.stretch': '舒展翅膀', 'companion.mouth': '嘴型演示',
-    'companion.look': '看看周围', 'companion.relax': '轻轻放松',
-    'companion.idle': '恢复待机', 'productivity.reminder': '添加提醒',
+    'companion.idle': '显示桌宠', 'productivity.reminder': '添加提醒',
     'productivity.todo': '添加待办', 'shortcuts.mute': '静音切换',
     'shortcuts.volume_up': '音量增加', 'shortcuts.volume_down': '音量降低',
     'usage.today': '今日排行', 'settings.history': '通知记录',
@@ -15,8 +12,6 @@ SHORTCUT_ICONS = {
     'productivity.todo': 'check', 'shortcuts.mute': 'speaker',
     'shortcuts.volume_up': 'speaker', 'shortcuts.volume_down': 'speaker',
     'usage.today': 'chart', 'settings.dnd': 'moon', 'settings.history': 'bell',
-    'companion.look': 'eye', 'companion.blink': 'eye',
-    'companion.stretch': 'sparkle', 'companion.relax': 'sparkle',
 }
 
 

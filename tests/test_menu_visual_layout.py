@@ -46,10 +46,7 @@ class PresentationTests(unittest.TestCase):
 
     def test_every_recommended_builtin_has_a_meaningful_visible_label(self):
         expected = {
-            'companion.greeting': '打招呼', 'companion.blink': '眨眨眼',
-            'companion.stretch': '舒展翅膀', 'companion.mouth': '嘴型演示',
-            'companion.look': '看看周围', 'companion.relax': '轻轻放松',
-            'companion.idle': '恢复待机', 'productivity.focus': '开始专注',
+            'companion.idle': '显示桌宠', 'productivity.focus': '开始专注',
             'productivity.reminder': '添加提醒', 'productivity.todo': '添加待办',
             'shortcuts.mute': '静音切换', 'shortcuts.volume_up': '音量增加',
             'shortcuts.volume_down': '音量降低', 'usage.today': '今日排行',

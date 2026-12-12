@@ -17,6 +17,11 @@ class PluginContext:
     def set(self, key, value):
         self.app.store.set(f'plugin.{self.plugin_id}.{key}', value)
 
+    @property
+    def parent(self):
+        """Small plugin dialogs belong to the shared home, never another panel."""
+        return getattr(self.app, 'hub', None) or getattr(self.app, 'root', None)
+
     def notify(self, title, body, actions=None):
         self.app.notify(title, body, actions)
 

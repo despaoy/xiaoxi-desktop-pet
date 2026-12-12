@@ -35,6 +35,8 @@ def icon(name='spark', color='#9174b6'):
         p.drawLine(5,5,17,17);p.drawLine(17,5,5,17)
     elif name == 'plus':
         p.drawLine(11,3,11,19);p.drawLine(3,11,19,11)
+    elif name == 'minimize':
+        p.drawLine(4,11,18,11)
     elif name == 'pause':
         p.drawLine(7,4,7,18);p.drawLine(15,4,15,18)
     elif name in ('play','next'):

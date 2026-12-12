@@ -22,6 +22,9 @@ from desktop_pet.action_usage import recommended_actions
 # Menu-only palette: do not change existing windows or saved appearance settings.
 MENU_CARD, MENU_BORDER, MENU_HOVER = "#FFFCF9", "#CBB9E1", "#F0E7FA"
 MENU_ACCENT, MENU_INK, MENU_MUTED = "#8154BB", "#4E3870", "#927DA6"
+from desktop_pet.graphics import rounded_rect
+from desktop_pet.windowing import decorate, native_window_bounds
+from desktop_pet.menu_pointer import PopupClicks
 
 BASE = Path(__file__).resolve().parent.parent
 CAPTION = '#68776C'
@@ -70,6 +73,38 @@ def clamp_position(x, y, width, height, screen_w, screen_h):
             max(0, min(int(y), max(0, screen_h - height - 8))))
 
 
+def avoid_rectangles(x, y, width, height, screen_w, screen_h, obstacles):
+    """Keep a popup on screen, preferring the nearest unobstructed position."""
+    candidates = [(x, y)]
+    for left, top, right, bottom in obstacles:
+        candidates.extend(((right + 12, y), (left - width - 12, y),
+                           (x, top - height - 12), (x, bottom + 12)))
+    def score(point):
+        px, py = point
+        overlap = sum(max(0, min(px + width, r) - max(px, l)) *
+                      max(0, min(py + height, b) - max(py, t))
+                      for l, t, r, b in obstacles)
+        return overlap, (px - x)**2 + (py - y)**2
+    return min((clamp_position(a, b, width, height, screen_w, screen_h)
+                for a, b in candidates), key=score)
+
+
+def popup_anchor(app):
+    # Qt positions/sizes are device-independent; never compare them directly
+    # with DPI-aware Tk coordinates. Query the live HWND on every menu opening.
+    actual = native_window_bounds(getattr(app, 'live2d_window_id', None))
+    if actual is not None:
+        return actual
+    pet = getattr(app, 'pet', None)
+    if pet is not None:
+        actual = native_window_bounds(pet.winfo_id())
+        if actual is not None:
+            return actual
+    x, y = getattr(app, 'pet_x', 0), getattr(app, 'pet_y', 0)
+    w, h = getattr(app, 'pet_width', 0), getattr(app, 'pet_height', 0)
+    return (x, y, x + w, y + h), (0, 0, app.root.winfo_screenwidth(), app.root.winfo_screenheight())
+
+
 def icon_family(root):
     try:
         families = set(tkfont.families(root))
@@ -80,16 +115,6 @@ def icon_family(root):
     if 'Segoe MDL2 Assets' in families:
         return 'Segoe MDL2 Assets'
     return 'Segoe UI Symbol'
-
-
-def rounded_rect(canvas, x1, y1, x2, y2, radius, fill, tags=()):
-    d = radius * 2
-    canvas.create_arc(x1, y1, x1 + d, y1 + d, start=90, extent=90, fill=fill, outline=fill, tags=tags)
-    canvas.create_arc(x2 - d, y1, x2, y1 + d, start=0, extent=90, fill=fill, outline=fill, tags=tags)
-    canvas.create_arc(x1, y2 - d, x1 + d, y2, start=180, extent=90, fill=fill, outline=fill, tags=tags)
-    canvas.create_arc(x2 - d, y2 - d, x2, y2, start=270, extent=90, fill=fill, outline=fill, tags=tags)
-    canvas.create_rectangle(x1 + radius, y1, x2 - radius, y2, fill=fill, outline=fill, tags=tags)
-    canvas.create_rectangle(x1, y1 + radius, x2, y2 - radius, fill=fill, outline=fill, tags=tags)
 
 
 def draw_menu_icon(canvas, x, y, name, size=18, color=MENU_ACCENT):
@@ -229,7 +254,8 @@ def open_todos(app):
 
 
 class Card(tk.Toplevel):
-    def __init__(self, app, width, inset=INSET, radius=RADIUS, background=CARD, border=BORDER):
+    def __init__(self, app, width, inset=INSET, radius=RADIUS, background=CARD, border=BORDER, *, native=False,
+                 height=600, minimum=(560, 460), settings_key=None):
         super().__init__(app.root)
         self.app = app
         self.card_width = width
@@ -239,6 +265,21 @@ class Card(tk.Toplevel):
         self.animation_jobs = []
         self._card_destroyed = False
         self.icon_font = icon_family(app.root)
+        self.native = native
+        self.initial_height = height
+        self.settings_key = settings_key
+        self._size_job = None
+        self.bind('<Destroy>', self._cancel_pending, add='+')
+        if native:
+            self.configure(bg=CARD)
+            self.resizable(True, True)
+            self.minsize(min(minimum[0], self.winfo_screenwidth() - 32),
+                         min(minimum[1], self.winfo_screenheight() - 80))
+            self.body = tk.Frame(self, bg=CARD)
+            self.body.pack(fill='both', expand=True)
+            decorate(self)
+            self.bind('<Configure>', self._remember_size, add='+')
+            return
         self.overrideredirect(True)
         self.attributes('-topmost', True)
         self.configure(bg=KEY)
@@ -251,6 +292,20 @@ class Card(tk.Toplevel):
         self.body = tk.Frame(self.canvas, bg=self.background)
 
     def finish(self, x, y, focus=True):
+        if self.native:
+            width, height = self.card_width, self.initial_height
+            saved = self.app.store.get('window.' + self.settings_key + '.size') if self.settings_key else None
+            if isinstance(saved, (list, tuple)) and len(saved) == 2 and all(isinstance(v, (int, float)) for v in saved):
+                width, height = saved
+            min_w, min_h = self.minsize()
+            width = max(min_w, min(int(width), self.winfo_screenwidth() - 32))
+            height = max(min_h, min(int(height), self.winfo_screenheight() - 100))
+            x = max(0, min(int(x), self.winfo_screenwidth() - width - 16))
+            y = max(0, min(int(y), self.winfo_screenheight() - height - 60))
+            self.geometry(f'{width}x{height}+{x}+{y}')
+            if focus:
+                self.focus_force()
+            return height
         self.body.update_idletasks()
         width = self.card_width
         height = max(56, self.body.winfo_reqheight() + 2 * self.inset)
@@ -260,7 +315,12 @@ class Card(tk.Toplevel):
         self.canvas.create_window(self.inset, self.inset, window=self.body, anchor='nw',
                                   width=width - 2 * self.inset, height=height - 2 * self.inset)
         screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
-        x, y = clamp_position(x, y, width, height, screen_w, screen_h)
+        left, top, right, bottom = getattr(self, 'placement_area', (0, 0, screen_w, screen_h))
+        obstacles = getattr(self, 'placement_obstacles', ())
+        x, y = avoid_rectangles(x - left, y - top, width, height, right - left, bottom - top,
+            [(l - left, t - top, r - left, b - top) for l, t, r, b in obstacles])
+        x, y = x + left, y + top
+        # +negative is an absolute coordinate in Tk; -negative is edge-relative.
         self.geometry(f'{width}x{height}+{x}+{y}')
         self._set_alpha(0.0)
         self.animation_jobs.extend((
@@ -281,6 +341,31 @@ class Card(tk.Toplevel):
                 pass
         self.animation_jobs.clear()
         super().destroy()
+
+    def _remember_size(self, event):
+        if event.widget is not self or not self.settings_key:
+            return
+        if self._size_job:
+            self.after_cancel(self._size_job)
+        self._size_job = self.after(350, self._save_size)
+
+    def _cancel_pending(self, event):
+        if event.widget is self:
+            for name in ('_size_job', '_layout_job', '_draw_job', '_refresh_job'):
+                job = getattr(self, name, None)
+                if job:
+                    self.after_cancel(job)
+                    setattr(self, name, None)
+
+    def _save_size(self):
+        self._size_job = None
+        if self.state() == 'normal' and self.winfo_width() > 100:
+            self.app.store.set('window.' + self.settings_key + '.size',
+                               [self.winfo_width(), self.winfo_height()])
+
+    def toggle_maximize(self, event=None):
+        self.state('normal' if self.state() == 'zoomed' else 'zoomed')
+        return 'break'
 
     def _set_alpha(self, value):
         try:
@@ -594,6 +679,10 @@ class ContextMenu(Card):
         self.active_anchor = None
         self.category_rows = {}
         self.focus_job = None
+        self.pointer_job = None
+        self.pointer_observer = None
+        rect, self.placement_area = popup_anchor(app)
+        self.placement_obstacles = [rect] if rect[2] > rect[0] and rect[3] > rect[1] else []
         self.avatar_image = None
         try:
             path = BASE / 'assets/ui/menu-portrait-lavender.png'
@@ -616,6 +705,20 @@ class ContextMenu(Card):
         self.bind('<Escape>', lambda event: self.close())
         self.bind('<Button-3>', lambda event: self.close())
         self.bind('<FocusOut>', self._schedule_focus_check)
+        self.pointer_observer = PopupClicks()
+        self.pointer_job = self.after(20, self._check_pointer)
+
+    def _check_pointer(self):
+        self.pointer_job = None
+        for x, y in self.pointer_observer.drain():
+            inside = any(window is not None and window.winfo_exists() and
+                         window.winfo_rootx() <= x < window.winfo_rootx() + window.winfo_width() and
+                         window.winfo_rooty() <= y < window.winfo_rooty() + window.winfo_height()
+                         for window in (self, self.flyout))
+            if not inside:
+                self.close()
+                return
+        self.pointer_job = self.after(20, self._check_pointer)
 
     def _build(self):
         px = lambda value: max(1, round(value*self.scale))
@@ -737,10 +840,17 @@ class ContextMenu(Card):
         self.active_anchor = anchor
         submenu = Submenu(self, anchor.category)
         self.flyout = submenu
-        x = self.winfo_rootx() + self.winfo_width() - 6
+        x = self.winfo_rootx() + self.winfo_width() + 12
         y = anchor.winfo_rooty() - 6
-        if x + submenu.card_width > self.winfo_screenwidth() - 8:
-            x = self.winfo_rootx() - submenu.card_width + 6
+        pet_rect = self.placement_obstacles[0] if self.placement_obstacles else None
+        # Continue away from the pet, instead of opening back across its body.
+        open_left = pet_rect and self.winfo_rootx() + self.winfo_width() / 2 < (pet_rect[0] + pet_rect[2]) / 2
+        if open_left or x + submenu.card_width > self.placement_area[2] - 8:
+            x = self.winfo_rootx() - submenu.card_width - 12
+        submenu.placement_obstacles = self.placement_obstacles + [
+            (self.winfo_rootx(), self.winfo_rooty(),
+             self.winfo_rootx() + self.winfo_width(), self.winfo_rooty() + self.winfo_height())]
+        submenu.placement_area = self.placement_area
         submenu.finish(x, y, focus=False)
 
     def close_submenu(self):
@@ -792,6 +902,13 @@ class ContextMenu(Card):
         if getattr(self, '_closing', False):
             return
         self._closing = True
+        observer = getattr(self, 'pointer_observer', None)
+        if observer is not None:
+            observer.close()
+        pointer_job = getattr(self, 'pointer_job', None)
+        if pointer_job is not None:
+            self.after_cancel(pointer_job)
+            self.pointer_job = None
         if self.focus_job is not None:
             self.after_cancel(self.focus_job)
             self.focus_job = None

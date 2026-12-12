@@ -51,18 +51,18 @@ class ActionUsageTests(unittest.TestCase):
         for _ in range(20):
             record_usage(self.store, 'usage.today', now=1000)
         later = 1000 + 8 * HALF_LIFE_SECONDS
-        record_usage(self.store, 'companion.look', now=later)
-        self.assertEqual(self.ids(now=later)[0], 'companion.look')
+        record_usage(self.store, 'productivity.todo', now=later)
+        self.assertEqual(self.ids(now=later)[0], 'productivity.todo')
         self.assertEqual(self.store.get(KEY)['usage.today']['count'], 20)
 
     def test_recent_repeated_use_outweighs_single_activation(self):
         record_usage(self.store, 'usage.today', now=1000)
-        record_usage(self.store, 'companion.look', now=1000)
-        record_usage(self.store, 'companion.look', now=1000)
-        self.assertEqual(self.ids(now=1000)[0], 'companion.look')
+        record_usage(self.store, 'productivity.todo', now=1000)
+        record_usage(self.store, 'productivity.todo', now=1000)
+        self.assertEqual(self.ids(now=1000)[0], 'productivity.todo')
 
     def test_disabled_owner_stale_and_unsafe_ids_never_recommended(self):
-        self.registry.items['companion.greeting'].enabled = lambda: False
+        self.registry.items['companion.idle'].enabled = lambda: False
         self.registry.items['productivity.focus'].owner = 'disabled'
         self.registry.owner_available = lambda owner: owner != 'disabled'
         del self.registry.items['shortcuts.mute']
@@ -80,9 +80,9 @@ class ActionUsageTests(unittest.TestCase):
         self.registry.items['usage.today'].callback.side_effect = RuntimeError('failed')
         with self.assertRaises(RuntimeError):
             self.registry.invoke('usage.today')
-        self.registry.items['companion.look'].enabled = lambda: False
+        self.registry.items['productivity.todo'].enabled = lambda: False
         with self.assertRaises(ValueError):
-            self.registry.invoke('companion.look')
+            self.registry.invoke('productivity.todo')
         with self.assertRaises(ValueError):
             self.registry.invoke('missing')
         self.assertIsNone(self.store.get(KEY))
@@ -168,9 +168,10 @@ class ActionUsageTests(unittest.TestCase):
                               dialogue=SimpleNamespace(data={'actions': {'blink': []}}),
                               plugins=SimpleNamespace(plugins={'companion': plugin}))
         backend = HubBackend(app)
-        backend.execute('language.preview', {'kind': 'actions', 'key': 'blink'})
-        self.registry.items['companion.blink'].callback.assert_not_called()
-        plugin.perform.assert_called_once_with('blink')
+        with self.assertRaises(ValueError):
+            backend.execute('language.preview', {'kind': 'actions', 'key': 'blink'})
+        self.registry.items['companion.idle'].callback.assert_not_called()
+        plugin.perform.assert_not_called()
         self.assertIsNone(self.store.get(KEY))
 
     def test_qt_dnd_same_intent_not_counted_twice(self):

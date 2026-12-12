@@ -5,10 +5,12 @@ import traceback
 BASE = Path(__file__).resolve().parent.parent
 
 
-def run(connection, position, model_version=26, disable_sandbox=False,
-        size=(330, 345), visible=True):
+def run(connection, position, model_version=28, disable_sandbox=False,
+        size=(330, 345), visible=True, review_window=False):
     import os
     import sys
+    from desktop_pet import windowing
+    windowing.initialize()
     if disable_sandbox:
         # Chromium's renderer sandbox cannot initialize in some restricted or
         # remote sessions. Only opt in explicitly; pages are served locally.
@@ -22,7 +24,7 @@ def run(connection, position, model_version=26, disable_sandbox=False,
         from functools import partial
         from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
         from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Slot, Signal, QFile, QIODevice
-        from PySide6.QtGui import QColor
+        from PySide6.QtGui import QColor, QIcon
         from PySide6.QtWidgets import QApplication
         from PySide6.QtWebEngineWidgets import QWebEngineView
         from PySide6.QtWebEngineCore import QWebEnginePage
@@ -60,6 +62,9 @@ def run(connection, position, model_version=26, disable_sandbox=False,
         stage = 'server'
         connection.send({'event': 'loading', 'stage': stage})
         app = QApplication([])
+        app.setApplicationName('小汐桌宠')
+        app.setApplicationDisplayName('小汐桌宠')
+        app.setWindowIcon(QIcon(str(windowing.asset('app-icon.ico'))))
         app.setQuitOnLastWindowClosed(False)
         stage = 'webview'
         connection.send({'event': 'loading', 'stage': stage})
@@ -87,11 +92,26 @@ def run(connection, position, model_version=26, disable_sandbox=False,
         window.setWindowFlags(Qt.WindowType.FramelessWindowHint |
                               Qt.WindowType.WindowStaysOnTopHint |
                               Qt.WindowType.Tool)
+        if review_window:
+            # A normal development window is discoverable by accessibility/capture tools.
+            window.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint)
+            window.setWindowTitle('小汐 Live2D 候选视觉检查')
         window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         window.setStyleSheet('background: transparent')
         window.page().setBackgroundColor(QColor('transparent'))
         window.resize(int(size[0]), int(size[1]))
-        window.move(*position)
+        def place(x, y):
+            # Qt uses logical pixels; a saved Tk position may be outside all Qt screens.
+            from PySide6.QtCore import QPoint
+            screen = app.screenAt(QPoint(int(x), int(y))) or app.primaryScreen()
+            area = screen.availableGeometry()
+            nx = max(area.left(), min(int(x), area.right() + 1 - window.width()))
+            ny = max(area.top(), min(int(y), area.bottom() + 1 - window.height()))
+            window.move(nx, ny)
+            if (nx, ny) != (x, y):
+                connection.send({'event': 'moved', 'x': nx, 'y': ny})
+
+        place(*position)
         window.setVisible(bool(visible))
         window.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
 
@@ -102,6 +122,7 @@ def run(connection, position, model_version=26, disable_sandbox=False,
             def event(self, name):
                 if name in ('ready', 'click', 'menu', 'hover', 'leave'):
                     connection.send({'event': name, 'x': window.x(), 'y': window.y(),
+                                     'hwnd': int(window.winId()),
                                      'modelVersion': int(model_version)})
 
             @Slot(str)
@@ -165,9 +186,11 @@ def run(connection, position, model_version=26, disable_sandbox=False,
                         target = data.get('size') or (330, 345)
                         origin = data.get('position') or position
                         window.resize(int(target[0]), int(target[1]))
-                        window.move(int(origin[0]), int(origin[1]))
+                        place(*origin)
                     if data.get('command') == 'state':
                         if 'visible' in data:
+                            if data['visible']:
+                                place(window.x(), window.y())
                             window.setVisible(bool(data['visible']))
                         bridge.stateChanged.emit(json.dumps(data))
             except (EOFError, OSError):
@@ -176,7 +199,7 @@ def run(connection, position, model_version=26, disable_sandbox=False,
         timer.timeout.connect(poll)
         timer.start(30)
         stage = 'page'
-        window.load(QUrl(f'http://127.0.0.1:{server.server_port}/pet.html?v={int(model_version)}'))
+        window.load(QUrl(f'http://127.0.0.1:{server.server_port}/idle.html'))
         if visible:
             window.show()
         stage = 'waiting-ready'
@@ -194,8 +217,8 @@ def run(connection, position, model_version=26, disable_sandbox=False,
 
 
 class Live2DHost:
-    def __init__(self, position, model_version=26, disable_sandbox=False,
-                 size=(330, 345), visible=True):
+    def __init__(self, position, model_version=28, disable_sandbox=False,
+                 size=(330, 345), visible=True, review_window=False):
         import multiprocessing
         import time
         self.started = time.monotonic()
@@ -206,7 +229,7 @@ class Live2DHost:
         self.connection, child = context.Pipe()
         self.process = context.Process(
             target=run, args=(child, position, model_version, self.disable_sandbox,
-                              self.size, self.visible), daemon=True)
+                              self.size, self.visible, review_window), daemon=True)
         self.process.start()
         child.close()
         self.ready = False

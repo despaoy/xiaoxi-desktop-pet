@@ -106,6 +106,8 @@ class PreviewApp:
 
 
 def main():
+    from desktop_pet.windowing import initialize
+    initialize()
     with tempfile.TemporaryDirectory(prefix='xiaoxi-ui-preview-') as directory:
         root = tk.Tk()
         root.withdraw()

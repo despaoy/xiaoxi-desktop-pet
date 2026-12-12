@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import logging
 
 CATEGORIES = {
-    'companion': ('动作与互动', '打招呼、眨眼、舒展与台词'),
+    'companion': ('动作与互动', 'AI 待机动画'),
     'productivity': ('提醒与专注', '番茄钟、提醒与今日待办'),
     'shortcuts': ('快捷操作', '软件、文件夹、网址与场景'),
     'usage': ('使用统计', '今日排行、分类与历史趋势'),

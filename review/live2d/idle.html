@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}img{display:block;width:100%;height:100%;object-fit:contain;object-position:center bottom;user-select:none;touch-action:none}</style><img id="pet" alt="小汐" draggable="false"><script src="qwebchannel.js"></script><script>
+new QWebChannel(qt.webChannelTransport,channel=>{
+ const bridge=channel.objects.pet,pet=document.getElementById('pet');
+ pet.onload=()=>bridge.event('ready');
+ pet.onerror=()=>bridge.error('待机动画加载失败');
+ let press=null;
+ pet.onpointerdown=e=>{if(e.button===0){press={x:e.screenX,y:e.screenY,drag:false};pet.setPointerCapture(e.pointerId);bridge.beginDrag();}};
+ pet.onpointermove=e=>{if(press){const dx=e.screenX-press.x,dy=e.screenY-press.y;if(Math.abs(dx)+Math.abs(dy)>5)press.drag=true;if(press.drag)bridge.drag(dx,dy);}};
+ pet.onpointerup=e=>{if(press){if(press.drag)bridge.endDrag();else bridge.event('click');press=null;pet.releasePointerCapture(e.pointerId);}};
+ pet.onpointercancel=()=>{if(press?.drag)bridge.endDrag();press=null;};
+ pet.onpointerenter=()=>bridge.event('hover');pet.onpointerleave=()=>bridge.event('leave');
+ pet.oncontextmenu=e=>{e.preventDefault();bridge.event('menu');};
+ pet.src='idle-clean.webp';
+});
+</script></html>

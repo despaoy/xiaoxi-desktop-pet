@@ -45,7 +45,10 @@ def foreground_app_info():
     """Return the foreground process, without persisting the window title."""
     if not IS_WINDOWS:
         return None
-    hwnd = user32.GetForegroundWindow()
+    return _window_app_info(user32.GetForegroundWindow())
+
+
+def _window_app_info(hwnd):
     if not hwnd:
         return None
     pid = wintypes.DWORD()
@@ -68,6 +71,60 @@ def foreground_app_info():
         return ProcessInfo(pid.value, path, name, title_buffer.value)
     finally:
         kernel32.CloseHandle(handle)
+
+
+def visible_app_infos():
+    """Main application windows on the current desktop, never a process list.
+
+    Titles are transient identity hints only. Minimized, cloaked, owned utility
+    windows and background processes are excluded before reading app identity.
+    """
+    if not IS_WINDOWS:
+        return []
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    try:
+        dwm = ctypes.WinDLL('dwmapi')
+        dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                             ctypes.c_void_p, wintypes.DWORD]
+    except OSError:
+        dwm = None
+    found = []
+    def visit(hwnd, _):
+        try:
+            if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                return True
+            owner = user32.GetWindow(hwnd, 4)
+            if (owner and user32.IsWindowVisible(owner)) or user32.GetWindowLongW(hwnd, -20) & 0x80:
+                return True
+            class_name = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(hwnd, class_name, len(class_name))
+            if class_name.value in {'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'}:
+                return True
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return True
+            if rect.right - rect.left < 80 or rect.bottom - rect.top < 60:
+                return True
+            cloaked = wintypes.DWORD()
+            if dwm and dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
+                return True
+            info = _window_app_info(hwnd)
+            if info and info.title:
+                found.append(info)
+        except (OSError, ValueError):
+            pass
+        return True
+    callback = callback_type(visit)
+    user32.EnumWindows(callback, 0)
+    return found
 
 
 def foreground_app():
@@ -246,23 +303,24 @@ def acquire_instance():
 
 
 SHOW_EVENT_NAME = r'Local\MioDesktopCompanion.Show-v1'
+EXIT_EVENT_NAME = r'Local\MioDesktopCompanion.Exit-v1'
 EVENT_MODIFY_STATE = 0x0002
 SYNCHRONIZE = 0x00100000
 WAIT_OBJECT_0 = 0
 
 
-def create_show_event():
+def create_show_event(name=SHOW_EVENT_NAME):
     """Create the auto-reset event used to wake an already running instance."""
     if not IS_WINDOWS:
         return None
     kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL,
                                       wintypes.BOOL, wintypes.LPCWSTR]
     kernel32.CreateEventW.restype = wintypes.HANDLE
-    handle = kernel32.CreateEventW(None, False, False, SHOW_EVENT_NAME)
+    handle = kernel32.CreateEventW(None, False, False, name)
     return handle or None
 
 
-def request_show(timeout=3.0):
+def request_show(timeout=3.0, name=SHOW_EVENT_NAME):
     """Signal the running instance to reveal its character and hub."""
     if not IS_WINDOWS:
         return False
@@ -270,7 +328,7 @@ def request_show(timeout=3.0):
     kernel32.OpenEventW.restype = wintypes.HANDLE
     deadline = time.monotonic() + max(0.2, float(timeout))
     while time.monotonic() < deadline:
-        handle = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, SHOW_EVENT_NAME)
+        handle = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, name)
         if handle:
             try:
                 kernel32.SetEvent(handle)
@@ -279,6 +337,10 @@ def request_show(timeout=3.0):
                 kernel32.CloseHandle(handle)
         time.sleep(0.05)
     return False
+
+
+def request_exit():
+    return request_show(timeout=0.3, name=EXIT_EVENT_NAME)
 
 
 def wait_show_event(handle, stop_event, callback):

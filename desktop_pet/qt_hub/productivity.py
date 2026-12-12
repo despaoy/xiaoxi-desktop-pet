@@ -6,19 +6,21 @@ performed in this process.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import re
 from functools import partial
 
-from PySide6.QtCore import Qt, QDateTime
+from PySide6.QtCore import Qt, QDateTime, QDate, QSignalBlocker
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout,
     QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView, QSpinBox,
     QProgressBar, QDialog, QDialogButtonBox, QLineEdit, QFormLayout, QComboBox,
     QCheckBox, QDateTimeEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QFileDialog, QStackedWidget,
+    QFileDialog, QStackedWidget, QDateEdit,
 )
+from desktop_pet.reminders import REPEAT_LABELS, repeat_kind, repeat_label
+from desktop_pet.shortcut_links import scene_ids
 from .common import button, label, duration, Scene, CardColumns
 
 
@@ -109,6 +111,7 @@ class Editor(QDialog):
         self.form.setSpacing(12)
         self.outer.addLayout(self.form)
         self.error = label('', 'error')
+        self.error.setStyleSheet('color:#ae5f76;')
         self.error.setWordWrap(True)
         self.outer.addWidget(self.error)
         self.save_button = button('保存', 'check', primary=True)
@@ -190,29 +193,38 @@ class FocusPage(QWidget):
         self.break_button.clicked.connect(lambda: self.owner.dispatch('timer.break', {}, self.break_button))
         content.addWidget(_row(self.minutes,self.start_button,self.break_button))
         content.addWidget(_row(self.pause_button,self.resume_button,self.stop_button))
+        presets=[]
+        for value in (15,25,45,60):
+            b=button(f'{value}分钟','clock');b.clicked.connect(lambda checked=False,v=value:self.minutes.setValue(v));presets.append(b)
+        self.timer_presets=presets;content.addWidget(_row(*presets))
+        self.minutes.valueChanged.connect(lambda value:self.clock.setText(duration(value*60)) if not self.snapshot.get('timer') else None)
         timer_card.setToolTip('计时完成记录计划时长，不代表实际注意力；完成计时不会自动勾选待办。')
         self.daily_summary=label('', 'muted')
 
-        todo_card, content = _card('今日待办')
+        todo_card, content = _card('我的待办')
+        self.quick_todo=QLineEdit();self.quick_todo.setPlaceholderText('写下一件事，按回车添加');self.quick_todo.setMaxLength(300)
+        self.quick_add=button('添加','plus');self.quick_add.clicked.connect(self._quick_todo);self.quick_todo.returnPressed.connect(self._quick_todo)
+        content.addWidget(_row(self.quick_todo,self.quick_add))
+        self.todo_filter=QComboBox();self.todo_filter.addItems(['未完成','已完成','全部']);self.todo_filter.currentIndexChanged.connect(lambda:self.update_snapshot(self.snapshot));content.addWidget(self.todo_filter)
         self.todo_table = _table(['事项', '状态'])
         self.todo_table.setAccessibleName('待办列表')
+        self.todo_table.itemChanged.connect(self._check_todo)
         self.todo_table.itemDoubleClicked.connect(lambda *_: self._todo_editor())
         content.addWidget(self.todo_table)
         self.todo_empty = label('还没有待办。写下一件小事，就从这里开始。', 'muted')
         content.addWidget(self.todo_empty)
-        add = button('添加', 'plus'); add.clicked.connect(lambda: self._todo_editor(create=True))
         edit = button('编辑', 'edit'); edit.clicked.connect(lambda: self._todo_editor())
-        toggle = button('完成/恢复', 'check'); toggle.clicked.connect(self._toggle_todo)
         delete = button('删除', 'trash'); delete.clicked.connect(self._delete_todo)
-        self.todo_selection_buttons = [edit, toggle, delete]
+        self.todo_selection_buttons = [edit, delete]
         self.todo_table.itemSelectionChanged.connect(self._selection_state)
-        content.addWidget(_row(add,edit,toggle,delete))
+        content.addWidget(_row(edit,delete))
         outer.addWidget(CardColumns(timer_card,todo_card))
         outer.addWidget(self.daily_summary)
 
         reminders_card, content = _card('我的提醒')
         self.reminder_table = _table(['内容', '下次提醒', '重复 / 状态'])
-        self.reminder_table.setFixedHeight(86)
+        self.reminder_table.setMinimumHeight(180);self.reminder_table.setMaximumHeight(300)
+        self.reminder_filter=QComboBox();self.reminder_filter.addItems(['待提醒','已暂停','历史记录','全部']);self.reminder_filter.currentIndexChanged.connect(lambda:self.update_snapshot(self.snapshot));content.addWidget(self.reminder_filter)
         self.reminder_table.setAccessibleName('提醒列表')
         self.reminder_table.itemDoubleClicked.connect(lambda *_: self._reminder_editor())
         content.addWidget(self.reminder_table)
@@ -222,13 +234,30 @@ class FocusPage(QWidget):
         edit_reminder = button('编辑', 'edit'); edit_reminder.clicked.connect(lambda: self._reminder_editor())
         snooze = button('稍后 5 分钟', 'clock'); snooze.clicked.connect(self._snooze)
         delete_reminder = button('删除', 'trash'); delete_reminder.clicked.connect(self._delete_reminder)
-        self.reminder_selection_buttons = [edit_reminder, snooze, delete_reminder]
+        self.reminder_pause=button('暂停','pause');self.reminder_pause.clicked.connect(self._pause_reminder)
+        self.reminder_selection_buttons = [edit_reminder, snooze, delete_reminder,self.reminder_pause]
         self.reminder_table.itemSelectionChanged.connect(self._selection_state)
-        content.addWidget(_row(add_reminder, edit_reminder, snooze, delete_reminder))
+        content.addWidget(_row(add_reminder, edit_reminder, self.reminder_pause, snooze, delete_reminder))
         content.addWidget(label('程序运行时触发提醒；免打扰期间仅进入通知记录。', 'muted'))
         outer.addWidget(reminders_card)
         outer.addStretch()
         self._selection_state()
+
+    def _quick_todo(self):
+        text=self.quick_todo.text().strip()
+        if not text:return
+        def saved(*_):
+            if self.quick_todo.text().strip()==text:self.quick_todo.clear()
+        self.owner.dispatch('todo.save',{'title':text},self.quick_add,saved)
+
+    def _check_todo(self,item):
+        if item.column()!=1:return
+        key=self.todo_table.item(item.row(),0).data(Qt.ItemDataRole.UserRole)
+        original=next((r for r in self.snapshot.get('todos',[]) if r['id']==key),None)
+        done=item.checkState()==Qt.CheckState.Checked
+        if original and done!=bool(original.get('done')):
+            self._todos_signature=None
+            self.owner.dispatch('todo.toggle',{'id':key,'done':done},self.todo_table)
 
     def _set_focus_mode(self, value):
         self.owner.dispatch('settings.focused', {'enabled': bool(value)}, self.focus_mode)
@@ -242,6 +271,9 @@ class FocusPage(QWidget):
             widget.setEnabled(_selected(self.todo_table) is not None)
         for widget in getattr(self, 'reminder_selection_buttons', []):
             widget.setEnabled(_selected(self.reminder_table) is not None)
+        item=self._selected_row('reminders',self.reminder_table)
+        self.reminder_pause.setEnabled(bool(item and not item.get('done')))
+        self.reminder_pause.setText('恢复' if item and item.get('paused') else '暂停')
 
     def _selected_row(self, key, table):
         selected = _selected(table)
@@ -272,55 +304,69 @@ class FocusPage(QWidget):
         self._show_editor(editor)
         title.setFocus()
 
-    def _toggle_todo(self):
-        item = self._selected_row('todos', self.todo_table)
-        if item:
-            self.owner.dispatch('todo.toggle', {'id': item['id'], 'done': not item.get('done', False)}, self.todo_selection_buttons[1])
-
     def _delete_todo(self):
         item = self._selected_row('todos', self.todo_table)
         if item and _confirm(self, '删除待办', '删除“' + item['title'] + '”？'):
-            self.owner.dispatch('todo.delete', {'id': item['id']}, self.todo_selection_buttons[2])
+            self.owner.dispatch('todo.delete', {'id': item['id']}, self.todo_selection_buttons[1])
 
     def _reminder_editor(self, create=False):
         item = None if create else self._selected_row('reminders', self.reminder_table)
-        if not create and item is None:
-            return
+        if not create and item is None: return
         editor = Editor(self, '添加提醒' if create else '编辑提醒')
-        title = QLineEdit(item.get('title', '') if item else '')
-        title.setMaxLength(200)
+        title = QLineEdit(item.get('title', '') if item else ''); title.setMaxLength(200)
         editor.form.addRow('提醒内容', title)
-        when = QComboBox(); when.addItems(['多少分钟后', '指定日期时间'])
+        when = editor.when = QComboBox(); when.addItems(['指定日期与时间', '多久以后'])
         editor.form.addRow('时间方式', when)
-        minutes = QSpinBox(); minutes.setRange(1, 525600); minutes.setValue(30); minutes.setSuffix(' 分钟后')
-        when_at = QDateTimeEdit(QDateTime.currentDateTime().addSecs(1800))
-        when_at.setCalendarPopup(True); when_at.setDisplayFormat('yyyy-MM-dd HH:mm')
-        stack = QStackedWidget(); stack.addWidget(minutes); stack.addWidget(when_at)
-        when.currentIndexChanged.connect(stack.setCurrentIndex)
-        editor.form.addRow('首次提醒', stack)
-        repeat = QCheckBox('重复提醒')
-        interval = QSpinBox(); interval.setRange(1, 525600); interval.setValue(60); interval.setSuffix(' 分钟一次')
-        interval.setEnabled(False); repeat.toggled.connect(interval.setEnabled)
-        editor.form.addRow('重复', _row(repeat, interval))
-        if item:
-            dt = QDateTime.fromString(item.get('due', ''), Qt.DateFormat.ISODate)
-            if dt.isValid(): when_at.setDateTime(dt); when.setCurrentIndex(1)
-            repeat.setChecked(bool(item.get('interval', 0)))
-            interval.setValue(max(1, int(item.get('interval') or 60)))
+        initial = datetime.fromisoformat(item['due']) if item else datetime.now() + timedelta(minutes=30)
+        date = editor.date = QDateEdit(QDate(initial.year, initial.month, initial.day))
+        date.setCalendarPopup(True); date.setDisplayFormat('yyyy-MM-dd'); date.setAccessibleName('提醒日期')
+        hour = editor.hour = QComboBox(); hour.addItems([f'{i:02d}' for i in range(24)]); hour.setCurrentIndex(initial.hour); hour.setAccessibleName('小时')
+        minute = editor.minute = QComboBox(); minute.addItems([f'{i:02d}' for i in range(60)]); minute.setCurrentIndex(initial.minute); minute.setAccessibleName('分钟')
+        today=button('今天','calendar');today.clicked.connect(lambda:date.setDate(QDate.currentDate()))
+        tomorrow=button('明天','calendar');tomorrow.clicked.connect(lambda:date.setDate(QDate.currentDate().addDays(1)))
+        absolute=QWidget(); absolute_layout=QVBoxLayout(absolute);absolute_layout.setContentsMargins(0,0,0,0)
+        absolute_layout.addWidget(_row(date,today,tomorrow));absolute_layout.addWidget(_row(hour,label('时'),minute,label('分')))
+        minutes=editor.minutes=QSpinBox();minutes.setRange(1,525600);minutes.setValue(30);minutes.setSuffix(' 分钟后')
+        relative=QWidget();relative_layout=QVBoxLayout(relative);relative_layout.setContentsMargins(0,0,0,0);relative_layout.addWidget(minutes)
+        presets=[]
+        for value,text in [(5,'5分钟'),(10,'10分钟'),(30,'30分钟'),(60,'1小时')]:
+            b=button(text,'clock');b.clicked.connect(lambda checked=False,v=value:minutes.setValue(v));presets.append(b)
+        relative_layout.addWidget(_row(*presets))
+        stack=QStackedWidget();stack.addWidget(absolute);stack.addWidget(relative);when.currentIndexChanged.connect(stack.setCurrentIndex)
+        editor.form.addRow('首次提醒',stack)
+        repeat=editor.repeat=QComboBox()
+        for key,text in REPEAT_LABELS.items():repeat.addItem(text,key)
+        repeat.setCurrentIndex(max(0,repeat.findData(repeat_kind(item or {}))))
+        interval=editor.interval=QSpinBox();interval.setRange(1,525600);interval.setValue(int((item or {}).get('interval') or 60));interval.setSuffix(' 分钟一次')
+        editor.form.addRow('重复规则',repeat);editor.form.addRow('间隔',interval)
+        preview=editor.time_preview=label('', 'muted');editor.form.addRow('确认时间',preview)
+        def selected_time():
+            if when.currentIndex()==1:return datetime.now()+timedelta(minutes=minutes.value())
+            d=date.date();return datetime(d.year(),d.month(),d.day(),hour.currentIndex(),minute.currentIndex())
+        def describe(*_):
+            interval.setVisible(repeat.currentData()=='interval');editor.form.labelForField(interval).setVisible(repeat.currentData()=='interval')
+            due=selected_time()
+            if repeat.currentData()=='weekdays':
+                while due.weekday()>=5:due+=timedelta(days=1)
+            prefix='今天' if due.date()==datetime.now().date() else '明天' if due.date()==(datetime.now()+timedelta(days=1)).date() else due.strftime('%m月%d日')
+            rule=f'每 {interval.value()} 分钟' if repeat.currentData()=='interval' else repeat.currentText()
+            preview.setText(f'{prefix} {due:%H:%M} · {rule}')
+        for control in (when,hour,minute,repeat):control.currentIndexChanged.connect(describe)
+        date.dateChanged.connect(describe);minutes.valueChanged.connect(describe);interval.valueChanged.connect(describe);describe()
         def save():
-            if not title.text().strip(): editor.error.setText('请填写提醒内容。'); return
-            payload = {'title': title.text().strip(), 'interval': interval.value() if repeat.isChecked() else 0}
-            if when.currentIndex() == 0:
-                payload['minutes'] = minutes.value()
-            else:
-                if when_at.dateTime() <= QDateTime.currentDateTime():
-                    editor.error.setText('请选择未来的日期与时间。'); return
-                payload['due'] = when_at.dateTime().toPython().isoformat()
-            if item: payload['id'] = item['id']
-            editor.submit('reminder.save', payload)
-        editor.save_button.clicked.connect(save)
-        self._show_editor(editor)
-        title.setFocus()
+            if not title.text().strip():editor.error.setText('请填写提醒内容。');title.setFocus();return
+            due=selected_time()
+            if due<=datetime.now():editor.error.setText('这个时间已经过去，请选择未来时间。');date.setFocus();return
+            payload={'title':title.text().strip(),'repeat':repeat.currentData(),'interval':interval.value() if repeat.currentData()=='interval' else 0}
+            if when.currentIndex()==1:payload['minutes']=minutes.value()
+            else:payload['due']=due.isoformat()
+            if item:payload['id']=item['id']
+            editor.submit('reminder.save',payload)
+        editor.save_button.clicked.connect(save);self._show_editor(editor);title.setFocus()
+
+    def _pause_reminder(self):
+        item=self._selected_row('reminders',self.reminder_table)
+        if item:self.owner.dispatch('reminder.paused',{'id':item['id'],'paused':not item.get('paused',False)},self.reminder_pause)
 
     def _snooze(self):
         item = self._selected_row('reminders', self.reminder_table)
@@ -358,26 +404,38 @@ class FocusPage(QWidget):
             self.progress.setValue(0)
         self.start_button.setEnabled(not timer)
         self.minutes.setEnabled(not timer)
+        self.pause_button.setVisible(not timer or not timer.get('paused'))
+        self.resume_button.setVisible(bool(timer and timer.get('paused')))
+        for b in self.timer_presets:b.setEnabled(not timer)
         self.pause_button.setEnabled(bool(timer and not timer.get('paused')))
         self.resume_button.setEnabled(bool(timer and timer.get('paused')))
         self.stop_button.setEnabled(bool(timer))
         self.break_button.setEnabled(not timer)
-        todos = snapshot.get('todos', [])
+        todos = [r for r in snapshot.get('todos',[]) if self.todo_filter.currentIndex()==2 or bool(r.get('done'))==(self.todo_filter.currentIndex()==1)]
         signature = json.dumps(todos, sort_keys=True, ensure_ascii=False)
         if signature != self._todos_signature:
             self._todos_signature = signature
-            _fill_table(self.todo_table, [(x['id'], [x.get('title', ''), '已完成' if x.get('done') else '待完成']) for x in todos])
+            with QSignalBlocker(self.todo_table):
+                _fill_table(self.todo_table, [(x['id'], [x.get('title', ''), '已完成' if x.get('done') else '待完成']) for x in todos])
+                for i,x in enumerate(todos):
+                    cell=self.todo_table.item(i,1);cell.setFlags(cell.flags()|Qt.ItemFlag.ItemIsUserCheckable);cell.setCheckState(Qt.CheckState.Checked if x.get('done') else Qt.CheckState.Unchecked)
             self.todo_empty.setVisible(not todos)
-        reminders = snapshot.get('reminders', [])
+        mode=self.reminder_filter.currentIndex()
+        reminders=[r for r in snapshot.get('reminders',[]) if mode==3 or (mode==0 and not r.get('done') and not r.get('paused')) or (mode==1 and not r.get('done') and r.get('paused')) or (mode==2 and r.get('done'))]
+        reminders=sorted(reminders,key=lambda r:r.get('due',''),reverse=mode==2)
         signature = json.dumps(reminders, sort_keys=True, ensure_ascii=False)
         if signature != self._reminders_signature:
             self._reminders_signature = signature
             rows = []
             for item in reminders:
                 due = item.get('due', '')
-                try: due = datetime.fromisoformat(due).strftime('%m-%d %H:%M')
+                try:
+                    dt=datetime.fromisoformat(due);today=datetime.now().date();delta=(dt.date()-today).days
+                    prefix='今天' if delta==0 else '明天' if delta==1 else dt.strftime('%m-%d')
+                    due=f'{prefix} {dt:%H:%M}'
                 except (ValueError, TypeError): pass
-                state = ('每 %s 分钟' % item['interval']) if item.get('interval') else '单次'
+                state = repeat_label(item)
+                if item.get('paused'):state += ' · 已暂停'
                 if item.get('done'): state += ' · 已提醒'
                 rows.append((item['id'], [item.get('title', ''), due, state]))
             _fill_table(self.reminder_table, rows)
@@ -502,19 +560,19 @@ class ShortcutsPage(QWidget):
         name = QLineEdit(item.get('name', '') if item else ''); name.setMaxLength(100)
         editor.form.addRow('场景名称', name)
         choices = QListWidget(); choices.setMinimumHeight(180)
-        selected = set(re.split('[,，]', item.get('target', ''))) if item else set()
-        selected = {x.strip() for x in selected}
+        selected = set(scene_ids(item, entries)) if item else set()
         for entry in entries:
             choice = QListWidgetItem(entry['name'])
             choice.setFlags(choice.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            choice.setCheckState(Qt.CheckState.Checked if entry['name'] in selected else Qt.CheckState.Unchecked)
+            choice.setData(Qt.ItemDataRole.UserRole,entry['id'])
+            choice.setCheckState(Qt.CheckState.Checked if entry['id'] in selected else Qt.CheckState.Unchecked)
             choices.addItem(choice)
         editor.form.addRow('要打开的入口', choices)
-        editor.form.addRow('', label('按上面的顺序打开。改名或删除入口后，请同步检查关联场景。', 'muted'))
+        editor.form.addRow('', label('入口改名会自动同步；删除入口时会提示并移除关联。', 'muted'))
         def save():
-            names = [choices.item(i).text() for i in range(choices.count()) if choices.item(i).checkState() == Qt.CheckState.Checked]
+            names = [choices.item(i).data(Qt.ItemDataRole.UserRole) for i in range(choices.count()) if choices.item(i).checkState() == Qt.CheckState.Checked]
             if not name.text().strip() or not names: editor.error.setText('请填写名称，并至少选择一个入口。'); return
-            payload = {'name': name.text().strip(), 'target': ', '.join(names), 'kind': '场景'}
+            payload = {'name': name.text().strip(), 'entry_ids': names, 'kind': '场景'}
             if item: payload['id'] = item['id']
             editor.submit('shortcut.save', payload)
         editor.save_button.clicked.connect(save)
@@ -526,7 +584,11 @@ class ShortcutsPage(QWidget):
 
     def _delete(self, kind):
         item = self._selected_row(kind)
-        if item and _confirm(self, '删除快捷入口', '只删除“' + item['name'] + '”的快捷记录，不删除原文件。继续？'):
+        if not item:return
+        related=[r['name'] for r in self.snapshot.get('shortcuts',[]) if r['kind']=='场景' and item['id'] in scene_ids(r,self.snapshot.get('shortcuts',[]))]
+        message='只删除“' + item['name'] + '”的快捷记录，不删除原文件。'
+        if related:message+='\n同时从以下场景移除：'+'、'.join(related)+'。空场景将保留供编辑。'
+        if _confirm(self, '删除快捷入口', message+'\n继续？'):
             self.owner.dispatch('shortcut.delete', {'id': item['id']}, (self.scene_buttons if kind == '场景' else self.entry_buttons)[2])
 
     def _system(self, key, source, *_):
