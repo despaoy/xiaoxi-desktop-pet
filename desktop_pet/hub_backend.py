@@ -66,9 +66,10 @@ class HubBackend:
             plugin = self.app.plugins.plugins.get('usage')
             limits = plugin._limits_by_id() if plugin else {}
             entries = current_screen_entries(self.app) if scope == 'screen' else None
-            for offset in reversed(range(self.days)):
-                day = (datetime.now() - timedelta(days=offset)).date().isoformat()
-                rows = store.usage_records(day)
+            today = datetime.now().date()
+            days = [(today - timedelta(days=offset)).isoformat()
+                    for offset in reversed(range(self.days))]
+            for day, rows in store.usage_days(days).items():
                 if entries is not None:
                     rows = screen_records(rows, entries)
                 result['daily'].append({'day': day, 'seconds': sum(r.seconds for r in rows)})
@@ -95,13 +96,14 @@ class HubBackend:
             except Exception:
                 enabled, title = False, str(action.id)
             actions.append({'id': action.id, 'title': title, 'category': action.category, 'enabled': enabled})
+        hotkey = getattr(app, 'hotkey', None)
         disabled = store.get('disabled_plugins', [])
         plugins = [{**record, 'enabled': record['id'] not in disabled} for record in app.plugins.records]
         data = getattr(getattr(app, 'dialogue', None), 'data', {})
         try:
             startup = platform_win.startup_enabled()
         except Exception:
-            startup = False
+            startup = None
         value = {
             'version': 1, 'now': datetime.now().isoformat(),
             'timer': store.get('plugin.productivity.timer'),
@@ -113,11 +115,14 @@ class HubBackend:
             'actions': actions, 'favorites': app.favorite_ids(), 'usage': self._usage(),
             'settings': {'behavior': store.get('pet.behavior', {}),
                          'speech': store.get('companion.speech', True),
+                         'drag_mode': store.get('pet.drag_mode', 'free'),
                          'pet_visible': not app.pet_hidden, 'scale': getattr(app, 'renderer_scale', .8),
                          'double_click': store.get('navigation.double_click', 'companion.idle'),
                          'favorite_hotkeys': store.get('navigation.favorite_hotkeys', False),
                          'startup': startup, 'renderer_mode': bool(getattr(app, 'renderer_mode', False)),
-                         'hotkey_registered': bool(getattr(getattr(app, 'hotkey', None), 'registered', False))},
+                         'hotkey_registered': bool(getattr(hotkey, 'registered', False)),
+                         'favorite_hotkeys_active': bool(getattr(hotkey, 'favorite_hotkeys', False)),
+                         'favorite_registered': list(getattr(hotkey, 'favorite_registered', ()))},
             'plugins': plugins, 'history': list(getattr(app, 'history', [])),
             'summary': {'focus_minutes': store.event_sum(datetime.now().date().isoformat(), 'focus_planned_minutes'),
                         'completed_todos': sum(1 for row in store.get('plugin.productivity.todos', []) if (row.get('completed') or '').startswith(datetime.now().date().isoformat()))},
@@ -132,6 +137,11 @@ class HubBackend:
             raise ValueError('无效操作格式')
         p = payload or {}
         app, store = self.app, self.app.store
+        if 'timer_revision' in p and (command.startswith('timer.') or
+                (command == 'action.invoke' and p.get('id') in ('productivity.focus', 'productivity.stop'))):
+            revision = p['timer_revision']
+            if type(revision) is not int or revision != store.get('plugin.productivity.timer_revision', 0):
+                raise ValueError('计时已发生变化，请确认当前状态后再操作')
         if command == 'action.invoke':
             key = self.text(p.get('id'), '操作', 200)
             # Keep the Qt transport's direct OS result and shared registry gating.
@@ -217,12 +227,16 @@ class HubBackend:
                 if repeat == 'weekdays':
                     while due.weekday() >= 5:
                         due += timedelta(days=1)
+                if row.pop('schedule_error', False):
+                    row['paused'] = False
                 row.update(title=title, due=due.isoformat(), interval=interval, repeat=repeat, done=False)
                 if not p.get('id'):
                     rows.append(row)
             elif command == 'reminder.paused':
                 row = self._row(rows, p.get('id'))
                 paused = self.boolean(p.get('paused'))
+                if row.get('schedule_error'):
+                    raise ValueError('请先编辑并保存有效的提醒时间')
                 if row.get('done'):
                     raise ValueError('已完成的提醒请编辑时间后重新保存')
                 if not paused and datetime.fromisoformat(row['due']) <= datetime.now():
@@ -308,19 +322,16 @@ class HubBackend:
                 # Only a displayed, known canonical id may be modified.
                 if key not in {row['id'] for row in self._usage()['records']}:
                     raise ValueError('应用不在当前统计中，请刷新后再试')
-                field = 'categories' if command.endswith('category') else 'limits'
-                values = plugin.ctx.get(field, {}) or {}
-                if field == 'categories':
+                if command == 'usage.category':
+                    values = plugin.ctx.get('categories', {}) or {}
                     category = self.text(p.get('category'), '分类', 40)
                     category = apps.LABEL_TO_CATEGORY.get(category, category)
                     if category not in apps.CATEGORIES:
                         raise ValueError('请选择已有分类')
                     values[key] = category
+                    plugin.ctx.set('categories', values)
                 else:
-                    values[key] = self.number(p.get('minutes'), 0, 1440)
-                plugin.ctx.set(field, values)
-                if field == 'limits':
-                    plugin.alerted.discard((datetime.now().date().isoformat(), key))
+                    plugin.set_limit(key, self.number(p.get('minutes'), 0, 1440))
             elif command == 'usage.break':
                 plugin.ctx.set('break_minutes', self.number(p.get('minutes'), 0, 1440))
                 plugin.continuous = 0
@@ -421,6 +432,13 @@ class HubBackend:
             values = store.get('pet.behavior', {})
             values[key] = self.boolean(p.get('enabled'))
             store.set('pet.behavior', values)
+        elif command == 'settings.drag_mode':
+            mode = p.get('mode')
+            if mode not in ('free', 'shift', 'locked'):
+                raise ValueError('未知拖动方式')
+            store.set('pet.drag_mode', mode)
+            if app.renderer and app.renderer.ready:
+                app.renderer.state(dragMode=mode)
         elif command == 'settings.visible':
             app.set_pet_hidden(not self.boolean(p.get('visible')))
         elif command == 'settings.scale':
@@ -434,8 +452,9 @@ class HubBackend:
                 new_w, new_h = app.renderer_size()
             finally:
                 app.renderer_scale = previous_scale
-            new_x = max(0, min(app.pet_x + (old_w - new_w) // 2, app.root.winfo_screenwidth() - new_w))
-            new_y = max(0, min(app.pet_y + old_h - new_h, app.root.winfo_screenheight() - new_h))
+            # Keep the feet anchored in Qt logical coordinates, even on a left-hand screen.
+            new_x = app.pet_x + (old_w - new_w) // 2
+            new_y = app.pet_y + old_h - new_h
             store.write_batch({'live2d.scale': value, 'pet_position': [new_x, new_y]})
             app.renderer_scale = value
             app.pet_width, app.pet_height = new_w, new_h

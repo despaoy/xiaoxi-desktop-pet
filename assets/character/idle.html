@@ -44,18 +44,56 @@ new QWebChannel(qt.webChannelTransport,channel=>{
  }
  bridge.stateChanged.connect(raw=>{
    const state=JSON.parse(raw);
-   if(state.visible===false) reset();
+   if(state.dragMode) dragMode=state.dragMode;
+   if(typeof state.visible==='boolean') pet.style.display=state.visible?'block':'none';
+   if(state.visible===false){finishPointer(false);reset();}
    else if(state.clip) play(state.clip);
  });
  pet.onload=()=>bridge.event('ready');
  pet.onerror=()=>bridge.error('待机动画加载失败');
- let press=null;
- pet.onpointerdown=e=>{if(e.button===0){press={x:e.screenX,y:e.screenY,drag:false};pet.setPointerCapture(e.pointerId);bridge.beginDrag();}};
- pet.onpointermove=e=>{if(press){const dx=e.screenX-press.x,dy=e.screenY-press.y;if(Math.abs(dx)+Math.abs(dy)>5)press.drag=true;if(press.drag)bridge.drag(dx,dy);}};
- pet.onpointerup=e=>{if(press){if(press.drag)bridge.endDrag();else bridge.event('click');press=null;pet.releasePointerCapture(e.pointerId);}};
- pet.onpointercancel=()=>{if(press?.drag)bridge.endDrag();press=null;};
- pet.onpointerenter=()=>bridge.event('hover');pet.onpointerleave=()=>bridge.event('leave');
- pet.oncontextmenu=e=>{e.preventDefault();bridge.event('menu');};
+ let press=null, dragMode='free';
+ function finishPointer(click){
+   const active=press;
+   if(!active) return;
+   press=null;
+   if(active.dragging) bridge.endDrag();
+   else if(click && !active.moved) bridge.event('click');
+   if(pet.hasPointerCapture(active.id)) pet.releasePointerCapture(active.id);
+ }
+ pet.onpointerdown=e=>{
+   if(e.button!==0 || press) return;
+   press={id:e.pointerId,x:e.screenX,y:e.screenY,
+          allowed:dragMode==='free'||(dragMode==='shift'&&e.shiftKey)};
+   pet.setPointerCapture(e.pointerId);
+   bridge.event('leave');
+ };
+ pet.onpointermove=e=>{
+   if(!press || press.id!==e.pointerId) return;
+   const dx=e.screenX-press.x, dy=e.screenY-press.y;
+   if(!press.moved && Math.hypot(dx,dy)<=5) return;
+   press.moved=true;
+   if(!press.allowed) return;
+   if(!press.dragging){
+     press.dragging=true;
+     bridge.beginDrag();
+   }
+   bridge.drag(Math.round(dx),Math.round(dy));
+ };
+ pet.onpointerup=e=>{
+   if(press?.id!==e.pointerId) return;
+   pet.onpointermove(e);
+   finishPointer(e.button===0);
+ };
+ pet.onpointercancel=pet.onlostpointercapture=e=>{
+   if(press?.id===e.pointerId) finishPointer(false);
+ };
+ pet.onpointerenter=()=>{if(!press) bridge.event('hover');};
+ pet.onpointerleave=()=>bridge.event('leave');
+ pet.oncontextmenu=e=>{
+   e.preventDefault();
+   finishPointer(false);
+   bridge.event('menu');
+ };
  pet.src='idle-clean.webp';
 });
 </script></html>

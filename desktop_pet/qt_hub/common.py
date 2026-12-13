@@ -174,12 +174,12 @@ class Scene(QWidget):
             return
         if name != 'idle':
             self.clip_end.start(CLIPS[name][1])
-        if self.isVisible():
+        if self.isVisible() and not self.window().isMinimized():
             self.movie.start()
 
     def movie_error(self, *_):
         self.clip_end.stop()
-        self.animation_error = '动画读取失败\\n' + Path(self.movie.fileName()).name
+        self.animation_error = '动画读取失败\n' + Path(self.movie.fileName()).name
         self.update()
 
     def update_frame(self, index):

@@ -25,18 +25,38 @@ class MotionSchedule:
         self.source = None
         self.away = False
         self.last_random = None
+        self.pending = None
 
     def _next(self, now):
         return now + self.rng.uniform(*self.periods[self.rate])
 
     def _record(self, clip, source):
         now = self.clock()
+        self.pending = (clip, now) if clip in CLIPS else None
         self.source = source
         self.ends = now + self.seconds[clip]
         self.block_until = self.ends + (5 if source == 'manual' else 12)
         self.next_at = self._next(self.ends)
         self.last[clip] = now
         return clip
+
+    def playback_started(self, clip):
+        # Only the current request may extend its playback window after decoding.
+        if not self.pending or self.pending[0] != clip:
+            return
+        now = self.clock()
+        delay = max(0, now - self.pending[1])
+        self.pending = None
+        self.ends += delay
+        self.block_until += delay
+        self.next_at += delay
+        self.last[clip] = now
+
+    def suspend(self):
+        # Hidden time never counts as an absence or a missed random action.
+        self.pending = self.source = None
+        self.away = False
+        self.next_at = max(self.next_at, self.clock() + 30)
 
     def manual(self, clip):
         return self._record(clip, 'manual')
@@ -58,7 +78,7 @@ class MotionSchedule:
             self.away = False
             self.next_at = max(self.next_at, now + 30)
             if self.source in ('auto', 'event'):
-                self.source = None
+                self.source = self.pending = None
                 return 'idle'
             return None
         if event is not None:

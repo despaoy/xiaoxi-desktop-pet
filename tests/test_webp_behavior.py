@@ -16,6 +16,28 @@ BASE = Path(__file__).resolve().parent.parent
 
 
 class BehaviorTests(unittest.TestCase):
+    def test_background_first_action_starts_once_and_queues_clip(self):
+        app = App.__new__(App)
+        app.background = app.pet_hidden = app.renderer_mode = True
+        app.renderer = None
+        app.leave = Mock()
+        app.cancel_pet_click = Mock()
+        host = SimpleNamespace(ready=False, state=Mock())
+        app.start_renderer = Mock(side_effect=lambda: setattr(app, 'renderer', host))
+        ctx = SimpleNamespace(app=app, add_action=Mock())
+        plugin = Plugin(ctx)
+        self.assertTrue(ctx.add_action.call_args.kwargs['enabled']())
+        app.set_pet_hidden(True)
+        app.start_renderer.assert_not_called()
+        plugin.play('wave')
+        self.assertEqual(host.pending_clip, 'wave')
+        self.assertFalse(app.background)
+        app.set_pet_hidden(False)
+        app.start_renderer.assert_called_once()
+        app.set_pet_hidden(True)
+        self.assertIsNone(host.pending_clip)
+
+
     @unittest.skipUnless(shutil.which('node'), 'Node.js is needed for pure renderer tests')
     def test_javascript_behavior_suite(self):
         result = subprocess.run(['node', '--test', str(BASE/'tests/js/webp-player.test.js')],

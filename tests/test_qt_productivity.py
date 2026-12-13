@@ -51,6 +51,19 @@ class ProductivityTests(unittest.TestCase):
         e.save_button.setEnabled(True);title.setText('修正后的草稿');e.save_button.click()
         self.assertEqual(len(self.owner.calls),2);self.assertEqual(self.owner.calls[-1][1]['title'],'修正后的草稿')
         self.owner.calls[-1][3]();self.assertNotIn(e,p._editors)
+    def test_invalid_schedule_can_open_the_repair_editor_without_truncating_title(self):
+        page = self.page(FocusPage)
+        row = {'id':'test', 'title':'长'*250, 'due':'bad-date', 'repeat':'interval',
+               'interval':'bad', 'paused':True, 'schedule_error':True}
+        page.update_snapshot({'reminders':[row]})
+        page.reminder_filter.setCurrentIndex(1)
+        page.reminder_table.selectRow(0)
+        page._reminder_editor()
+        editor = page._editors[-1]
+        self.assertIn('无效', editor.error.text())
+        self.assertEqual(editor.findChild(QLineEdit).text(), row['title'])
+        self.assertEqual(editor.interval.value(), 60)
+
     def test_repeat_reminder_single_form(self):
         p=self.page(FocusPage);p._reminder_editor(create=True);e=p._editors[-1]
         e.findChild(QLineEdit).setText('喝水');e.when.setCurrentIndex(1);e.repeat.setCurrentIndex(e.repeat.findData('interval'));e.save_button.click()

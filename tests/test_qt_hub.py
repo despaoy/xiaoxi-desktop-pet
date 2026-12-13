@@ -112,6 +112,28 @@ class HubIntegrationTests(unittest.TestCase):
         self.window.apply_result({'id':message['id'],'ok':False,'error':'保存失败','snapshot':self.backend.snapshot()})
         self.assertEqual(page.todo_table.item(0,1).checkState(),Qt.CheckState.Unchecked)
 
+    def test_minimize_during_clip_does_not_restart_idle_until_restore(self):
+        from PySide6.QtGui import QMovie
+        seen = []
+        w = self.window
+        w.on_minimized = seen.append
+        w.showMaximized()
+        w.select_page('interaction')
+        self.qt.processEvents()
+        scene = w.page_widgets['interaction'].scene
+        scene.play_clip('companion.nod')
+        w.showMinimized()
+        self.qt.processEvents()
+        scene.clip_end.timeout.emit()
+        self.qt.processEvents()
+        self.assertEqual(seen, [True])
+        self.assertNotEqual(scene.movie.state(), QMovie.MovieState.Running)
+        w.restore()
+        self.qt.processEvents()
+        self.assertEqual(seen, [True, False])
+        self.assertTrue(w.isMaximized())
+        self.assertEqual(scene.movie.state(), QMovie.MovieState.Running)
+
     def test_minimize_keeps_window_and_timer_then_restore_preserves_page(self):
         self.backend.execute('timer.start', {'minutes':25})
         self.window.apply_snapshot(self.backend.snapshot())
@@ -125,6 +147,41 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertFalse(self.window.isMinimized())
         self.assertEqual(self.window.stack.currentWidget(),self.window.scrolls['settings'])
 
+    def test_snapshot_error_is_not_a_zero_state_and_recovers(self):
+        w = self.window
+        previous = w.snapshot
+        w.apply_result({'event': 'result', 'id': 'snapshot', 'ok': False, 'error': '重试中'})
+        self.assertIs(w.snapshot, previous)
+        self.assertFalse(w.stack.isEnabled())
+        self.assertIn('重试中', w.status.text())
+        w.apply_snapshot(self.backend.snapshot())
+        self.assertTrue(w.stack.isEnabled())
+        self.assertIn('恢复', w.status.text())
+
+    def test_unreadable_startup_is_disabled_and_recovers_without_writing(self):
+        page = self.window.page_widgets['settings']
+        with patch('desktop_pet.platform_win.startup_enabled', side_effect=PermissionError()):
+            self.window.apply_snapshot(self.backend.snapshot())
+        self.assertFalse(page.startup.isEnabled())
+        self.assertIn('读取失败', page.startup.text())
+        with patch('desktop_pet.platform_win.startup_enabled', return_value=True):
+            self.window.apply_snapshot(self.backend.snapshot())
+        self.assertTrue(page.startup.isEnabled())
+        self.assertTrue(page.startup.isChecked())
+        self.assertFalse(self.actions('settings.startup'))
+
+    def test_partial_hotkey_conflict_visible_in_settings(self):
+        from types import SimpleNamespace
+        self.app.hotkey = SimpleNamespace(registered=False, favorite_hotkeys=True,
+                                           favorite_registered=[0, 2, 3])
+        self.window.apply_snapshot(self.backend.snapshot())
+        page = self.window.page_widgets['settings']
+        self.assertIn('未注册成功', page.hotkey.text())
+        self.assertIn('数字键 2', page.favorite_status.text())
+        self.app.hotkey.favorite_registered.append(1)
+        self.window.apply_snapshot(self.backend.snapshot())
+        self.assertNotIn('未注册成功', page.favorite_status.text())
+
     def test_settings_contains_appearance_without_retired_entry(self):
         from PySide6.QtWidgets import QPushButton
         page=self.window.page_widgets['settings']
@@ -133,6 +190,44 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertFalse(hasattr(page, 'image_options'))
         self.assertNotIn('选择 PNG', texts)
         self.assertNotIn('恢复默认外观', texts)
+        self.assertTrue(page.scale.isEnabled())
+
+    def test_confirmation_preserves_the_revision_that_was_on_screen(self):
+        self.productivity.start_focus(25)
+        self.window.apply_snapshot(self.backend.snapshot())
+        page = self.window.page_widgets['focus']
+        before = self.productivity.timer.revision
+        def switch_while_confirming(*_):
+            self.productivity.stop_focus()
+            self.productivity.start_break()
+            self.window.apply_snapshot(self.backend.snapshot())
+            return True
+        with patch('desktop_pet.qt_hub.productivity._confirm', side_effect=switch_while_confirming):
+            page._stop()
+        self.assertEqual(self.actions('timer.stop')[-1]['payload']['timer_revision'], before)
+        request = self.actions('timer.stop')[-1]
+        self.requests.remove(request)
+        with self.assertRaisesRegex(ValueError, '计时已发生变化') as error:
+            self.backend.execute(request['action'], request['payload'])
+        self.window.apply_result({'id':request['id'], 'ok':False, 'error':str(error.exception)})
+        self.assertIn('计时已发生变化', self.window.status.text())
+        self.assertEqual(self.productivity.timer.current['kind'], '休息')
+
+    def test_home_excludes_paused_and_done_reminders(self):
+        data = self.backend.snapshot()
+        data['reminders'] = [
+            {'id':'r1','title':'暂停事项','due':'2027-01-01T08:00:00','paused':True},
+            {'id':'r2','title':'已完成','due':'2027-01-01T09:00:00','done':True},
+            {'id':'r3','title':'真正下一项','due':'2027-01-01T10:00:00'}]
+        self.window.apply_snapshot(data)
+        self.assertIn('真正下一项', self.window.page_widgets['home'].next_reminder.text())
+
+    def test_drag_mode_survives_refresh(self):
+        page = self.window.page_widgets['settings']
+        self.assertEqual(page.drag_mode.currentData(), 'free')
+        self.backend.execute('settings.drag_mode', {'mode': 'locked'})
+        self.window.apply_snapshot(self.backend.snapshot())
+        self.assertEqual(page.drag_mode.currentData(), 'locked')
         self.assertTrue(page.scale.isEnabled())
 
     def test_usage_has_current_controls_without_old_panel(self):

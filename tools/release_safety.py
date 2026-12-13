@@ -43,7 +43,8 @@ def audit_distribution(directory):
                 name = entry.name.lower()
                 linked = is_link(path)
                 if (linked or name in DATA_NAMES or
-                        name.endswith(DB_SUFFIXES) or name == 'app.log'):
+                        name.endswith(DB_SUFFIXES) or name.endswith('.log') or
+                        name.startswith('app.log.') or name == 'xiaoxi-install-pending'):
                     findings.append(path.relative_to(root).as_posix())
                 if not linked and entry.is_dir(follow_symlinks=False):
                     pending.append(path)

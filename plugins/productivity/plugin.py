@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta
+import logging
 import re
 import uuid
 from tkinter import simpledialog, messagebox
 from desktop_pet.services import TimerService
-from desktop_pet.reminders import next_due
+from desktop_pet.reminders import clock_due, next_due, reminder_time
 
 
 def number(text):
@@ -33,16 +34,20 @@ class Plugin:
     def add_reminder(self, title, minutes, interval=0):
         if minutes <= 0 or minutes > 525600:
             raise ValueError('时长须在 0 到 525600 分钟之间')
+        self._save_reminder(title, datetime.now() + timedelta(minutes=minutes), interval)
+
+    def _save_reminder(self, title, due, interval=0):
+        title = title.strip()
+        if not title or len(title) > 300:
+            raise ValueError('提醒内容须为 1–300 个字符')
         rows = self.ctx.get('reminders', [])
-        rows.append({'id':uuid.uuid4().hex, 'title':title, 'due':(datetime.now()+timedelta(minutes=minutes)).isoformat(), 'interval':interval, 'done':False})
+        rows.append({'id': uuid.uuid4().hex, 'title': title, 'due': due.isoformat(),
+                     'interval': interval, 'done': False})
         self.ctx.set('reminders', rows)
 
-    def add_at(self, title, hour, minute):
-        now = datetime.now()
-        due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if due <= now:
-            due += timedelta(days=1)
-        self.add_reminder(title, (due-now).total_seconds()/60)
+    def add_at(self, title, hour, minute, day=None):
+        due = clock_due(datetime.now(), hour, minute, day)
+        self._save_reminder(title, due)
         return due.strftime('%m月%d日 %H:%M')
 
     def add_todo(self, title):
@@ -102,19 +107,37 @@ class Plugin:
                 self.ctx.notify('休息结束', '准备好开始下一轮了吗？',
                                 [('再专注 25 分钟', lambda r=revision: self.start_focus(25, r))])
         rows = self.ctx.get('reminders', [])
-        changed = False
+        ready = []
+        invalid = 0
         for item in rows:
-            if not item['done'] and not item.get('paused') and now >= datetime.fromisoformat(item['due']):
-                title = item['title']
-                self.ctx.notify('到时间了', title, [('稍后 5 分钟', lambda t=title:self.add_reminder(t,5)), ('知道了', lambda:None)])
+            if item.get('done') or item.get('paused'):
+                continue
+            try:
+                due = reminder_time(item)
+                if due > now:
+                    continue
                 following = next_due(item, now)
-                if following:
-                    item['due'] = following.isoformat()
-                else:
-                    item['done'] = True
-                changed = True
-        if changed:
-            self.ctx.set('reminders', rows)
+            except (KeyError, ValueError, TypeError, OverflowError):
+                # One damaged schedule must not disable all reminders and timers.
+                item.update(paused=True, schedule_error=True)
+                invalid += 1
+                continue
+            if following:
+                item['due'] = following.isoformat()
+            else:
+                item['done'] = True
+            ready.append((due, item['title']))
+        if not invalid and not ready:
+            return
+        messages = []
+        for _, title in sorted(ready, key=lambda row: row[0]):
+            actions = [('稍后 5 分钟', lambda t=title: self.add_reminder(t, 5)),
+                       ('知道了', lambda: None)]
+            messages.append(('到时间了', title, actions))
+        if invalid:
+            logging.warning('Paused %d invalid reminder schedule(s)', invalid)
+            messages.append(('提醒时间异常', f'{invalid} 条提醒已暂停，请在小屋的已暂停列表中编辑时间。', None))
+        self.ctx.app.notify_batch(messages, {'plugin.productivity.reminders': rows})
 
     def todo_dialog(self):
         return self.ctx.app.open_productivity_editor('todo')
@@ -142,10 +165,13 @@ class Plugin:
             n = number(match[2] or '1') * (60 if match[3] == '小时' else 1)
             self.add_reminder(match[4], n, n if match[1] else 0)
             return f'已设置：{("每" if match[1] else "在")}{n:g} 分钟{("" if match[1] else "后")}提醒你{match[4]}。'
-        match = re.fullmatch(r'(?:今天|明天)?\s*(\d{1,2})[:：](\d{2})提醒我\s*(.+)', text)
-        if match and not text.startswith('明天'):
-            due = self.add_at(match[3], int(match[1]), int(match[2]))
-            return f'已设置 {due} 提醒：{match[3]}'
+        match = re.fullmatch(
+            r'(今天|明天)?\s*(\d{1,2})\s*(?:[:：](\d{2})|点(?:(半|\d{1,2})分?)?)\s*提醒我\s*(.+)', text)
+        if match:
+            day, hour, colon_minutes, spoken_minutes, title = match.groups()
+            minutes = 30 if spoken_minutes == '半' else int(colon_minutes or spoken_minutes or 0)
+            due = self.add_at(title, int(hour), minutes, day)
+            return f'已设置 {due} 提醒：{title}'
         match = re.fullmatch(r'(?:开始)?\s*(\d+)\s*分钟专注', text)
         if match:
             self.start_focus(int(match[1]))

@@ -24,7 +24,7 @@ def run(connection, position, disable_sandbox=False,
         from functools import partial
         from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
         from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Slot, Signal, QFile, QIODevice
-        from PySide6.QtGui import QColor, QIcon
+        from PySide6.QtGui import QColor, QIcon, QCursor
         from PySide6.QtWidgets import QApplication
         from PySide6.QtWebEngineWidgets import QWebEngineView
         from PySide6.QtWebEngineCore import QWebEnginePage
@@ -96,16 +96,30 @@ def run(connection, position, disable_sandbox=False,
         window.setStyleSheet('background: transparent')
         window.page().setBackgroundColor(QColor('transparent'))
         window.resize(int(size[0]), int(size[1]))
-        def place(x, y):
-            # Qt uses logical pixels; a saved Tk position may be outside all Qt screens.
+        def place(x, y, screen=None, *, dragging=False):
             from PySide6.QtCore import QPoint
-            screen = app.screenAt(QPoint(int(x), int(y))) or app.primaryScreen()
-            area = screen.availableGeometry()
-            nx = max(area.left(), min(int(x), area.right() + 1 - window.width()))
-            ny = max(area.top(), min(int(y), area.bottom() + 1 - window.height()))
+            center = QPoint(x + window.width() // 2, y + window.height() // 2)
+            target = screen or app.screenAt(center) or app.screenAt(QPoint(x, y)) or app.primaryScreen()
+            if not target:
+                return
+            area = target.availableGeometry()
+            nx, ny = windowing.clamp_to_work_area(x, y, window.width(), window.height(),
+                (area.left(), area.top(), area.right() + 1, area.bottom() + 1))
             window.move(nx, ny)
-            if (nx, ny) != (x, y):
+            if not dragging and (nx, ny) != (x, y):
                 connection.send({'event': 'moved', 'x': nx, 'y': ny})
+
+        def recheck_screen(*_):
+            place(window.x(), window.y())
+
+        def track_screen(screen):
+            screen.availableGeometryChanged.connect(recheck_screen)
+            screen.geometryChanged.connect(recheck_screen)
+
+        for screen in app.screens():
+            track_screen(screen)
+        app.screenAdded.connect(track_screen)
+        app.screenRemoved.connect(lambda *_: QTimer.singleShot(0, recheck_screen))
 
         place(*position)
         window.setVisible(bool(visible))
@@ -132,18 +146,28 @@ def run(connection, position, disable_sandbox=False,
             @Slot()
             def beginDrag(self):
                 self.origin = window.pos()
+                if hasattr(self, 'grip'):
+                    del self.grip
+                connection.send({'event': 'drag_start'})
 
             @Slot(int, int)
             def drag(self, dx, dy):
                 if hasattr(self, 'origin'):
-                    area = window.screen().availableGeometry()
-                    x = max(area.left(), min(self.origin.x() + dx, area.right() - window.width() + 1))
-                    y = max(area.top(), min(self.origin.y() + dy, area.bottom() - window.height() + 1))
-                    window.move(x, y)
+                    # Chromium screen coordinates can change scale across monitors.
+                    cursor = QCursor.pos()
+                    if not hasattr(self, 'grip'):
+                        from PySide6.QtCore import QPoint
+                        self.grip = cursor - self.origin - QPoint(dx, dy)
+                    point = cursor - self.grip
+                    place(point.x(), point.y(), app.screenAt(cursor), dragging=True)
 
             @Slot()
             def endDrag(self):
-                connection.send({'event': 'moved', 'x': window.x(), 'y': window.y()})
+                if hasattr(self, 'origin'):
+                    del self.origin
+                    if hasattr(self, "grip"):
+                        del self.grip
+                    connection.send({'event': 'moved', 'x': window.x(), 'y': window.y()})
 
         bridge = Bridge()
         channel = QWebChannel(window.page())
@@ -164,15 +188,17 @@ def run(connection, position, disable_sandbox=False,
                         place(*origin)
                     if data.get('command') == 'state':
                         if 'visible' in data:
-                            if data['visible']:
+                            show = bool(data['visible'])
+                            if show and not window.isVisible():
                                 place(window.x(), window.y())
-                            window.setVisible(bool(data['visible']))
+                            window.setVisible(show)
+                            timer.setInterval(30 if show else 125)
                         bridge.stateChanged.emit(json.dumps(data))
             except (EOFError, OSError):
                 app.quit()
         timer = QTimer()
         timer.timeout.connect(poll)
-        timer.start(30)
+        timer.start(30 if visible else 125)
         stage = 'page'
         window.load(QUrl(f'http://127.0.0.1:{server.server_port}/idle.html'))
         if visible:

@@ -11,7 +11,8 @@ class Plugin:
         for name, (label, _) in CLIPS.items():
             ctx.add_action(label, lambda key=name: self.play(key),
                            action_id='companion.' + name,
-                           enabled=lambda: bool(getattr(ctx.app, 'renderer', None)))
+                           enabled=lambda: bool(getattr(ctx.app, 'renderer', None)
+                                                or getattr(ctx.app, 'background', False)))
 
     def play(self, name):
         app = self.ctx.app
@@ -23,6 +24,9 @@ class Plugin:
         elif host:
             host.pending_clip = name
 
+    def playback_started(self, name):
+        self.motion.playback_started(name)
+
     def tick(self, now):
         self.respond()
 
@@ -30,6 +34,9 @@ class Plugin:
         app = self.ctx.app
         host = getattr(app, 'renderer', None)
         if not host or not host.ready:
+            return
+        if getattr(app, 'pet_hidden', False):
+            self.motion.suspend()
             return
         state = app.renderer_context()
         clip = self.motion.decide(state, platform_win.idle_seconds(), platform_win.unlocked(), event)

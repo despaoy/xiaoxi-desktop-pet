@@ -60,6 +60,23 @@ class MotionTests(unittest.TestCase):
         self.assertIsNone(self.tick(event='success'))
         self.assertEqual(self.schedule.manual('idle'),'idle')
 
+    def test_hidden_character_never_polls_inputs_or_greets_on_unhide(self):
+        host = SimpleNamespace(ready=True, state=Mock())
+        app = SimpleNamespace(renderer=host, pet_hidden=True, renderer_context=Mock(return_value=self.state))
+        plugin = Plugin(SimpleNamespace(app=app, add_action=Mock()))
+        plugin.motion = self.schedule
+        self.tick(301)
+        self.now = 900
+        with patch('plugins.companion.plugin.platform_win.idle_seconds') as idle, \
+             patch('plugins.companion.plugin.platform_win.unlocked') as unlocked:
+            plugin.tick(None)
+            plugin.respond('success')
+            app.renderer_context.assert_not_called()
+            idle.assert_not_called()
+            unlocked.assert_not_called()
+        self.assertIsNone(self.tick())
+        host.state.assert_not_called()
+
     def test_notification_does_not_compete_with_random_clip(self):
         self.state['notificationBusy']=True
         self.now=250
@@ -70,6 +87,19 @@ class MotionTests(unittest.TestCase):
         self.now+=20
         self.assertIsNone(self.tick(event='reminder'))
         self.assertEqual(self.tick(event='focus_end'),'nod')
+
+    def test_delayed_start_only_extends_matching_clip_once(self):
+        self.schedule.manual('wave')
+        self.schedule.manual('nod')
+        original = self.schedule.ends
+        self.now = 1.3
+        self.schedule.playback_started('wave')
+        self.assertEqual(self.schedule.ends, original)
+        self.schedule.playback_started('nod')
+        self.now = 2.5
+        self.schedule.playback_started('nod')
+        self.assertAlmostEqual(self.schedule.ends, original + 1.3)
+        self.assertAlmostEqual(self.schedule.block_until, original + 6.3)
 
     def test_options_are_independent(self):
         self.state['preferences']={'frequency':'high','actions':False}

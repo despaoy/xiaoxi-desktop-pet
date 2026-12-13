@@ -39,7 +39,12 @@ def run(connection):
                 closed = True
                 qt.quit()
 
-        window = HubWindow(send)
+        def minimized(value):
+            timer.setInterval(125 if value else 40)
+            send({'event': 'minimized', 'value': value})
+
+        timer = QTimer()
+        window = HubWindow(send, on_minimized=minimized)
 
         def poll():
             nonlocal closed
@@ -57,6 +62,7 @@ def run(connection):
                         if message.get('page') and hasattr(window, 'select_page'):
                             window.select_page(message['page'])
                         window.restore()
+                        timer.setInterval(40)
                         editor = message.get('editor')
                         if editor in ('reminder', 'todo'):
                             window.select_page('focus')
@@ -67,6 +73,7 @@ def run(connection):
                                 getattr(page, '_' + editor + '_editor')(create=True)
                     elif kind == 'hide':
                         window.hide()
+                        timer.setInterval(125)
                         window.focus_changed(None, None)
                     elif kind == 'shutdown':
                         closed = True
@@ -80,7 +87,6 @@ def run(connection):
                 send({'event': 'error', 'error': traceback.format_exc()[-3000:]})
                 qt.quit()
 
-        timer = QTimer()
         timer.timeout.connect(poll)
         timer.start(40)
         send({'event': 'ready'})
@@ -105,9 +111,11 @@ class QtHubHost:
         self.process = self.connection = None
         self.ready = False
         self.visible = False
+        self.minimized = False
         self.closed = False
         self.started_at = 0
-        self.last_snapshot = 0
+        self.last_snapshot = float('-inf')
+        self.snapshot_failed = False
         self.pending_page = None
         self.pending_editor = None
         self.replies = OrderedDict()
@@ -177,6 +185,9 @@ class QtHubHost:
             return False
 
     def show(self, page=None, editor=None):
+        if self.ready and not self.visible and self.job is not None:
+            self.app.root.after_cancel(self.job)
+            self.job = self.app.root.after(40, self.poll)
         self.visible = True
         self.pending_page = page
         self.pending_editor = editor
@@ -190,18 +201,31 @@ class QtHubHost:
         self.send({'event': 'hide'})
 
     def refresh(self, force=False):
-        if not self.ready or not self.visible:
+        if not self.ready or not self.visible or self.minimized:
             return
         now = time.monotonic()
         if not force and now - self.last_snapshot < 1.0:
             return
+        # A failed read must not cause every poll to query SQLite and emit a toast.
+        self.last_snapshot = now
         try:
             snapshot = self.backend.snapshot()
-            self.send({'event': 'snapshot', 'snapshot': snapshot})
-            self.last_snapshot = now
-        except Exception:
-            logging.exception('Qt hub snapshot failed')
-            self.send({'event': 'result', 'id': 'snapshot', 'ok': False, 'error': '数据读取失败，当前内容可能已过期。请重试并查看 app.log。'})
+            if self.send({'event': 'snapshot', 'snapshot': snapshot}):
+                self.snapshot_failed = False
+        except Exception as exc:
+            if not self.snapshot_failed:
+                self.snapshot_failed = True
+                self._log_failure('snapshot', exc)
+                self.send({'event': 'result', 'id': 'snapshot', 'ok': False,
+                           'error': '数据读取失败，正在重试。详情见 app.log。'})
+
+    @staticmethod
+    def _log_failure(stage, exc):
+        # Exception text can include local filenames, URLs or user-entered text.
+        # Report the failing code location without copying these into app.log.
+        frames = traceback.extract_tb(exc.__traceback__)
+        where = f'{Path(frames[-1].filename).name}:{frames[-1].lineno}' if frames else '?'
+        logging.error('Qt hub %s failed (%s at %s)', stage, type(exc).__name__, where)
 
     def handle(self, message):
         if not isinstance(message, dict):
@@ -211,6 +235,13 @@ class QtHubHost:
             if self.visible:
                 self.refresh(force=True)
                 self.send({'event': 'show', 'page': self.pending_page, 'editor': self.pending_editor})
+            return
+        if message.get('event') == 'minimized':
+            self.minimized = HubBackend.boolean(message.get('value'))
+            if self.minimized:
+                self.app.qt_hub_editing = False
+            elif self.visible:
+                self.refresh(force=True)
             return
         if message.get('event') == 'error':
             raise RuntimeError(str(message.get('error', '未知界面错误')))
@@ -227,13 +258,14 @@ class QtHubHost:
             result = self.backend.execute(message.get('action'), message.get('payload', {}))
             response.update(ok=True, result=result if isinstance(result, (str, int, float, bool, dict, list, type(None))) else None)
         except Exception as exc:
-            logging.exception('Qt hub action failed: %s', message.get('action'))
+            self._log_failure('action', exc)
             response.update(ok=False, error=str(exc))
         self.replies[request_id] = response
         while len(self.replies) > 256:
             self.replies.popitem(last=False)
         self.send(response)
-        self.refresh(force=True)
+        if message.get('action') != 'window.editing':
+            self.refresh(force=True)
 
     def poll(self):
         self.job = None
@@ -262,7 +294,8 @@ class QtHubHost:
             self.close()
             self.on_failure(str(exc), was_visible)
             return
-        self.job = self.app.root.after(80, self.poll)
+        interval = 80 if (self.visible and not self.minimized) or not self.ready else 250
+        self.job = self.app.root.after(interval, self.poll)
 
     def close(self):
         if self.closed:

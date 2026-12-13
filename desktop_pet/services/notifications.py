@@ -10,13 +10,23 @@ class NotificationService:
         self.history = list(store.get('notification_history', []))[-100:]
 
     def publish(self, title, body, actions=None):
-        history = (self.history + [{'at': self.clock().strftime('%m-%d %H:%M'),
-                                    'title': title, 'body': body}])[-100:]
-        self.store.set('notification_history', history)
+        return self.publish_batch([(title, body, actions)])
+
+    def publish_batch(self, messages, settings=None):
+        messages = list(messages)
+        stamp = self.clock().strftime('%m-%d %H:%M')
+        entries = [{'at': stamp, 'title': title, 'body': body}
+                   for title, body, _ in messages]
+        history = (self.history + entries)[-100:]
+        # A due reminder and its history entry must survive restart together.
+        if settings:
+            self.store.write_batch({**settings, 'notification_history': history})
+        else:
+            self.store.set('notification_history', history)
         self.history[:] = history
-        if self.state.dnd:
+        if not messages or self.state.dnd:
             return False
-        self.queue.append((title, body, actions))
+        self.queue.extend(messages)
         return True
 
     def next(self):

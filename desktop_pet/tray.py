@@ -23,9 +23,10 @@ class Tray:
                     '打开功能小屋',
                     lambda icon, item: self.actions.put('hub'), default=True),
                 pystray.MenuItem(
-                    '开机自启',
+                    lambda item: '开机自启' if platform_win.startup_enabled() is not None else '开机自启（读取失败）',
                     lambda icon, item: self.actions.put('startup'),
-                    checked=lambda item: platform_win.startup_enabled()),
+                    enabled=lambda item: platform_win.startup_enabled() is not None,
+                    checked=lambda item: platform_win.startup_enabled() is True),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(
                     '退出小汐',

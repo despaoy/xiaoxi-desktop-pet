@@ -157,8 +157,10 @@ def startup_enabled():
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY) as key:
             winreg.QueryValueEx(key, STARTUP_NAME)
         return True
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError:
+        return None  # Cannot read the registry. Never treat this as disabled.
 
 
 def set_startup(enabled, background=True):
@@ -232,6 +234,8 @@ def open_target(target):
 class Hotkey:
     """Registered hotkey only; no keyboard hook or input capture."""
     ID = 0xB041
+    # MOD_NOREPEAT | MOD_CONTROL | MOD_ALT (0x0004 would register Shift).
+    MODIFIERS = 0x4000 | 0x0002 | 0x0001
 
     def __init__(self, favorite_hotkeys=False):
         import queue
@@ -249,14 +253,14 @@ class Hotkey:
 
     def _listen(self):
         # Own thread queue prevents Tk's message loop consuming WM_HOTKEY.
-        self.registered = bool(user32.RegisterHotKey(None, self.ID, 0x4000 | 0x2 | 0x4, 0x50))
-        self.ready.set()
-        if not self.registered:
-            return
+        self.registered = bool(user32.RegisterHotKey(None, self.ID, self.MODIFIERS, 0x50))
         if self.favorite_hotkeys:
             for slot in range(4):
-                if user32.RegisterHotKey(None, self.ID+slot+1, 0x4000 | 0x2 | 0x4, 0x31+slot):
+                if user32.RegisterHotKey(None, self.ID + slot + 1, self.MODIFIERS, 0x31 + slot):
                     self.favorite_registered.append(slot)
+        self.ready.set()
+        if not self.registered and not self.favorite_registered:
+            return
         msg = wintypes.MSG()
         try:
             while not self.stop.wait(0.05):
@@ -266,7 +270,8 @@ class Hotkey:
                     elif self.ID < msg.wParam <= self.ID+4:
                         self.favorite_queue.put(msg.wParam-self.ID-1)
         finally:
-            user32.UnregisterHotKey(None, self.ID)
+            if self.registered:
+                user32.UnregisterHotKey(None, self.ID)
             for slot in self.favorite_registered:
                 user32.UnregisterHotKey(None, self.ID+slot+1)
 
@@ -280,9 +285,10 @@ class Hotkey:
     def poll(self):
         if not self.registered:
             return False
-        found = self.pending.is_set()
+        if not self.pending.is_set():
+            return False
         self.pending.clear()
-        return found
+        return True
 
     def close(self):
         self.stop.set()
@@ -357,4 +363,3 @@ def wait_show_event(handle, stop_event, callback):
 def close_show_event(handle):
     if handle and IS_WINDOWS:
         kernel32.CloseHandle(handle)
-

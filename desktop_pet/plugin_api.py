@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import logging
+import sqlite3
+import time
 from pathlib import Path
 
 API_VERSION = 1
@@ -47,6 +49,7 @@ class PluginManager:
         self.directory = Path(directory)
         self.records = []
         self.plugins = {}
+        self.retry_after = {}
 
     def load(self):
         disabled = self.app.store.get('disabled_plugins', [])
@@ -81,17 +84,32 @@ class PluginManager:
 
     def call(self, method, *args):
         for plugin_id, plugin in list(self.plugins.items()):
+            if method == 'tick' and time.monotonic() < self.retry_after.get(plugin_id, 0):
+                continue
             handler = getattr(plugin, method, None)
             if handler:
                 try:
                     handler(*args)
                 except Exception as exc:
                     logging.exception('Plugin %s failed in %s', plugin_id, method)
+                    if method == 'tick' and isinstance(exc, sqlite3.OperationalError):
+                        retry = any(code in str(exc).lower() for code in ('locked', 'busy'))
+                        if retry:
+                            self.retry_after[plugin_id] = time.monotonic() + 5
+                            self._status(plugin_id, '数据库忙，5 秒后重试')
+                            continue
                     if method == 'tick':
                         self.plugins.pop(plugin_id, None)
-                    for record in self.records:
-                        if record['id'] == plugin_id:
-                            record['status'] = '错误：' + str(exc)
+                        self.retry_after.pop(plugin_id, None)
+                    self._status(plugin_id, '错误：' + str(exc))
+                else:
+                    if method == 'tick' and self.retry_after.pop(plugin_id, None) is not None:
+                        self._status(plugin_id, '运行中')
+
+    def _status(self, plugin_id, status):
+        for record in self.records:
+            if record['id'] == plugin_id:
+                record['status'] = status
 
     def command(self, text):
         for plugin in self.plugins.values():

@@ -29,3 +29,17 @@ def migrate_legacy_data(destination, candidates):
                 shutil.copy2(file, destination / file.name)
         return source
     return None
+
+
+def repository_updater(app_home):
+    # Portable installations must not run a similarly named parent script.
+    app_home = Path(app_home).resolve()
+    if app_home.name.lower() != 'xiaoxi' or app_home.parent.name.lower() != 'dist':
+        return None
+    project = app_home.parent.parent
+    updater = project / 'update-desktop.ps1'
+    if not (project / '.git').exists() or not (project / 'XiaoXi.spec').is_file():
+        return None
+    if not updater.is_file() or updater.resolve().parent != project:
+        return None
+    return updater

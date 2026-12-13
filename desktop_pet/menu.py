@@ -237,20 +237,6 @@ def timer_state(app):
     return kind, clock_text(remaining), min(1.0, remaining / total), bool(timer.get('paused'))
 
 
-def today_seconds(app):
-    try:
-        return app.store.usage_total(datetime.now().date().isoformat())
-    except Exception:
-        return 0
-
-
-def open_todos(app):
-    try:
-        return sum(1 for item in app.store.get('plugin.productivity.todos', []) if not item.get('done'))
-    except Exception:
-        return 0
-
-
 class Card(tk.Toplevel):
     def __init__(self, app, width, inset=INSET, radius=RADIUS, background=CARD, border=BORDER, *, native=False,
                  height=600, minimum=(560, 460), settings_key=None):

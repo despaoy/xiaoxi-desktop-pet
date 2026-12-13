@@ -24,7 +24,8 @@ class ReleaseSafetyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             paths = ['data/companion.sqlite3', '_internal/data/app.log',
-                     'cache/old.sqlite3-wal', 'history.DB', 'data-tests/example.json']
+                     'cache/old.sqlite3-wal', 'history.DB', 'Update.log',
+                     'archive/app.log.1', 'xiaoxi-install-pending', 'data-tests/example.json']
             for name in paths:
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)

@@ -7,10 +7,11 @@ const root=path.resolve(__dirname,'../../assets/character');
 const script=fs.readFileSync(path.join(root,'idle.html'),'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 
 function page(failure){
-  const pet={style:{}}, layers=new Set(), timers=new Map(), starts=[], events=[];
+  const drags=[];
+  const pet={style:{},setPointerCapture(id){this.id=id},hasPointerCapture(id){return this.id===id},releasePointerCapture(){this.id=null}}, layers=new Set(), timers=new Map(), starts=[], events=[];
   let send, counter=0;
   const errors=[];
-  const bridge={error:e=>errors.push(e),stateChanged:{connect(fn){send=fn}},actionStarted:a=>starts.push(a),event:e=>events.push(e)};
+  const bridge={beginDrag:()=>drags.push('begin'),drag:(x,y)=>drags.push([x,y]),endDrag:()=>drags.push('end'),error:e=>errors.push(e),stateChanged:{connect(fn){send=fn}},actionStarted:a=>starts.push(a),event:e=>events.push(e)};
   vm.runInNewContext(script,{
     QWebChannel:function(_,fn){fn({objects:{pet:bridge}})},qt:{},
     document:{getElementById:()=>pet,body:{appendChild:i=>layers.add(i)}},
@@ -20,7 +21,7 @@ function page(failure){
     setTimeout:(fn,ms)=>{timers.set(fn,ms);return fn},clearTimeout:id=>timers.delete(id)
   });
   pet.onload();
-  return {errors,pet,layers,timers,starts,events,send:state=>send(JSON.stringify(state))};
+  return {drags,errors,pet,layers,timers,starts,events,send:state=>send(JSON.stringify(state))};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 test('idle loads once and each real clip finishes back on idle',async()=>{
@@ -69,4 +70,49 @@ test('loading and decoding errors reach the host without starting a broken clip'
   const p=page();
   p.pet.onerror();
   assert.deepEqual(p.errors,['待机动画加载失败']);
+});
+
+function pointer(x,shiftKey=false,id=1){
+  return {button:0,screenX:x,screenY:30,pointerId:id,shiftKey};
+}
+test('small movements click, locked gestures do not drag or click',()=>{
+  const p=page();
+  p.send({dragMode:'locked'});
+  p.pet.onpointerdown(pointer(20));p.pet.onpointerup(pointer(23));
+  p.pet.onpointerdown(pointer(20));p.pet.onpointerup(pointer(50));
+  assert.equal(p.events.filter(e=>e==='click').length,1);
+  assert.deepEqual(p.drags,[]);
+});
+test('shift drag and cancellation stop exactly once; other pointers ignored',()=>{
+  const p=page();
+  p.send({dragMode:'shift'});
+  p.pet.onpointerdown(pointer(10));p.pet.onpointerup(pointer(40));
+  p.pet.onpointerdown(pointer(10,true));p.pet.onpointermove(pointer(45));
+  p.pet.onpointerup(pointer(55,false,2));
+  p.pet.onpointercancel(pointer(45));
+  p.pet.onlostpointercapture(pointer(45));
+  assert.deepEqual(p.drags,['begin',[35,0],'end']);
+  assert.ok(!p.events.includes('click'));
+});
+test('context menu and hide cancel unfinished clicks',()=>{
+  const p=page();
+  p.pet.onpointerdown(pointer(10));
+  p.pet.oncontextmenu({preventDefault(){}});
+  p.pet.onpointerup(pointer(10));
+  p.pet.onpointerdown(pointer(10));
+  p.send({visible:false});p.pet.onpointerup(pointer(10));
+  assert.deepEqual(p.events,['ready','leave','menu','leave']);
+});
+
+test('hidden idle is off the render tree and returns without reloading',async()=>{
+  const p=page();
+  p.send({clip:'think'});await flush();
+  p.send({visible:false});
+  assert.equal(p.pet.style.display,'none');
+  assert.equal(p.timers.size,0);
+  assert.equal(p.layers.size,0);
+  p.send({visible:true});
+  assert.equal(p.pet.style.display,'block');
+  assert.equal(p.pet.src,'idle-clean.webp');
+  assert.deepEqual(p.events,['ready']);
 });

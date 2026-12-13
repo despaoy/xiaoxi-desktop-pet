@@ -106,6 +106,16 @@ class Navigation:
     def set_pet_hidden(self, hidden, show_hub=False):
         self.pet_hidden = bool(hidden)
         self.leave()
+        if self.pet_hidden:
+            self.cancel_pet_click()
+            if self.renderer:
+                self.renderer.pending_clip = None
+        elif getattr(self, 'background', False):
+            # Login starts only the tray and services. Create WebEngine once,
+            # when the user actually requests the desktop character.
+            self.background = False
+            if self.renderer is None and self.renderer_mode:
+                self.start_renderer()
         if self.renderer:
             self.renderer.state(visible=not self.pet_hidden)
         if show_hub:

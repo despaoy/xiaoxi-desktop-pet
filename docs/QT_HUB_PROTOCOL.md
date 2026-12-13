@@ -9,6 +9,10 @@ open the database, load plugins, or persist application preferences.
 
 Child request: `{id: unique string, action: string, payload: object}`.
 Host result: `{event: "result", id, ok, result? , error?}`.
+Child state: `{event: "minimized", value: boolean}` suspends snapshot reads while
+the window is minimized. Restoring a visible window requests fresh data immediately.
+The host still runs timers and reminders. Editing-state acknowledgements do not
+force a snapshot.
 Host snapshot: `{event: "snapshot", snapshot: object}`.
 Host lifecycle: `{event: "show", page?}`, `{event: "hide"}`, `{event: "shutdown"}`.
 Child lifecycle: `{event: "ready"}`, `{event: "error", error: string}`.
@@ -42,6 +46,7 @@ The next open request starts a fresh Qt process. Explicit exit stops the child b
   `settings.favorite_hotkeys`, `settings.startup`: `{enabled:bool}`.
 - `settings.behavior`: `{key,enabled:bool}`; key is actions or responses.
 - `settings.frequency`: low, normal or high.
+- `settings.drag_mode`: {mode}, one of free, shift or locked. The host applies the saved mode on renderer readiness.
 - `settings.visible`: `{visible:bool}`; `settings.scale`: `{scale}` (0.5–1.25,
   WebP renderer only); `settings.favorites`: `{ids}` (up to four unique registered IDs);
   `settings.double_click`: `{id}` (registered companion action).

@@ -7,6 +7,21 @@ import sys
 APP_ID = 'XiaoXi.DesktopCompanion'
 
 
+def clamp_to_work_area(x, y, width, height, area):
+    left, top, right, bottom = area
+    return max(left, min(x, right - width)), max(top, min(y, bottom - height))
+
+
+def bubble_position(pet, area, width, height, gap=3):
+    left, top, right, bottom = pet
+    cx = (left + right) // 2
+    above = top - height - gap
+    below = above < area[1] and area[3] - bottom > top - area[1]
+    x, y = clamp_to_work_area(cx - width // 2, bottom + gap if below else above,
+                              width, height, area)
+    return x, y, below
+
+
 def native_window_bounds(hwnd):
     """Physical window and monitor work rectangles, shared by Qt and Tk."""
     if os.name != 'nt' or not hwnd:

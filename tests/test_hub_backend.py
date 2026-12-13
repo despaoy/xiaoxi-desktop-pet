@@ -29,7 +29,7 @@ class BackendTests(unittest.TestCase):
             data = self.backend.snapshot()
             self.assertEqual(json.loads(json.dumps(data)), data)
             self.assertIn('category_choices', data['usage'])
-            with patch.object(self.store, 'usage_records', side_effect=OSError('disk')):
+            with patch.object(self.store, 'usage_days', side_effect=OSError('disk')):
                 failed = self.backend.snapshot()
             self.assertIsNone(failed['usage']['total'])
             self.assertIn('disk', failed['usage']['error'])
@@ -40,6 +40,29 @@ class BackendTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.backend.execute('settings.frequency', {'value':'unknown'})
         self.assertEqual(self.store.get('pet.behavior'), {'responses':False,'frequency':'low'})
+
+    def test_old_timer_commands_cannot_modify_a_replacement_session(self):
+        self.backend.execute('timer.start', {'timer_revision': 0, 'minutes': 25})
+        old = self.productivity.timer.revision
+        self.backend.execute('timer.stop', {'timer_revision': old})
+        self.backend.execute('timer.break')
+        current = self.productivity.timer.current
+        for action in ['timer.pause', 'timer.stop', 'action.invoke']:
+            with self.assertRaisesRegex(ValueError, '计时已发生变化'):
+                self.backend.execute(action, {'timer_revision': old, 'id':'productivity.stop'})
+        self.assertEqual(self.productivity.timer.current, current)
+
+    def test_bad_schedule_can_be_repaired(self):
+        self.productivity.ctx.set('reminders', [
+            {'id':'bad', 'title':'会议', 'due':'bad-date', 'repeat':'daily', 'done':False}])
+        self.productivity.tick(datetime.now())
+        self.assertTrue(self.productivity.ctx.get('reminders')[0]['schedule_error'])
+        with self.assertRaisesRegex(ValueError, '有效'):
+            self.backend.execute('reminder.paused', {'id':'bad', 'paused':False})
+        self.backend.execute('reminder.save', {'id':'bad','title':'会议','minutes':30})
+        row = self.productivity.ctx.get('reminders')[0]
+        self.assertFalse(row['paused'])
+        self.assertNotIn('schedule_error', row)
 
     def test_todo_crud_completion_and_undo(self):
         self.backend.execute('todo.save', {'title': '喝水'})
@@ -155,11 +178,36 @@ class BackendTests(unittest.TestCase):
                 self.backend.execute(command, {'path': None, 'color': '#123ABC'})
         self.assertEqual(self.store.get('skin_path'), 'existing.png')
 
+    def test_drag_preferences_persist_and_reject_unknown_modes(self):
+        self.app.plugins.records = []
+        self.app.pet_hidden = False
+        self.app.favorite_ids = lambda: []
+        self.app.renderer = SimpleNamespace(ready=True, state=Mock())
+        for mode in ('shift', 'locked', 'free'):
+            self.backend.execute('settings.drag_mode', {'mode': mode})
+            self.assertEqual(self.backend.snapshot()['settings']['drag_mode'], mode)
+            self.app.renderer.state.assert_called_with(dragMode=mode)
+        with self.assertRaises(ValueError):
+            self.backend.execute('settings.drag_mode', {'mode': 'unknown'})
+        self.assertEqual(self.store.get('pet.drag_mode'), 'free')
+
     def test_validation_no_arbitrary_mutation(self):
         for command, payload in [('store.set', {'key': 'x'}), ('timer.start', {'minutes': float('nan')}), ('timer.start', {'minutes': True}), ('todo.toggle', {'id': 'missing', 'done': True}), ('settings.favorites', {'ids': [{}]}), ('settings.behavior', {'key': '__dict__', 'enabled': True}), ('usage.range', {'days': True})]:
             with self.subTest(command=command), self.assertRaises(ValueError):
                 self.backend.execute(command, payload)
         self.assertIsNone(self.store.get('x'))
+
+    def test_resizing_in_left_display_keeps_the_feet_anchored(self):
+        self.app.renderer_mode = True
+        self.app.renderer_scale = .8
+        self.app.pet_width, self.app.pet_height = 180, 250
+        self.app.pet_x, self.app.pet_y = -700, -50
+        self.app.renderer_size = lambda: (200, 300)
+        self.app.pet = Mock()
+        self.app.renderer = Mock()
+        self.backend.execute('settings.scale', {'scale': 1.0})
+        self.assertEqual(self.store.get('pet_position'), [-710, -100])
+        self.app.renderer.resize.assert_called_once_with((200, 300), (-710, -100))
 
     def test_failed_scale_save_preserves_memory(self):
         self.app.renderer_mode = True
@@ -230,6 +278,67 @@ class HostTests(unittest.TestCase):
         self.assertFalse(self.app.qt_hub_editing)
         self.host.poll()
         self.report_error.assert_called_once()
+
+    def test_action_errors_keep_sensitive_details_out_of_disk_log(self):
+        detail = 'private-filename-and-link'
+        self.host.backend.execute.side_effect = ValueError(detail)
+        with self.assertLogs(level='ERROR') as log:
+            self.host.handle({'id': 'x', 'action': 'bad', 'payload': {'path': detail}})
+        self.assertEqual(self.host.outgoing.get()['error'], detail)
+        self.assertNotIn(detail, str(log.output))
+        self.assertIn('ValueError', str(log.output))
+
+    def test_failed_snapshot_retries_at_most_once_per_second(self):
+        self.host.ready = self.host.visible = True
+        self.host.backend.snapshot.side_effect = OSError('database unavailable')
+        with patch('desktop_pet.qt_hub_host.time.monotonic', side_effect=[0, .08, .99, 1.1]):
+            for _ in range(4):
+                self.host.refresh()
+        self.assertEqual(self.host.backend.snapshot.call_count, 2)
+        self.assertEqual(self.host.outgoing.qsize(), 1)
+        self.assertFalse(self.host.outgoing.get_nowait()['ok'])
+        self.host.backend.snapshot.side_effect = None
+        self.host.backend.snapshot.return_value = {'version': 1}
+        self.host.refresh(force=True)
+        self.assertEqual(self.host.outgoing.get_nowait()['event'], 'snapshot')
+        self.assertFalse(self.host.snapshot_failed)
+        self.host.backend.snapshot.side_effect = OSError('disk')
+        self.host.refresh(force=True)
+        self.assertFalse(self.host.outgoing.get_nowait()['ok'])
+
+    def test_minimized_suspends_reads_until_restore_without_losing_window(self):
+        self.host.ready = self.host.visible = True
+        self.host.app.qt_hub_editing = True
+        self.host.handle({'event': 'minimized', 'value': True})
+        self.assertTrue(self.host.visible)
+        self.assertFalse(self.host.app.qt_hub_editing)
+        self.host.refresh(force=True)
+        self.host.backend.snapshot.assert_not_called()
+        self.host.handle({'event': 'minimized', 'value': False})
+        self.host.backend.snapshot.assert_called_once()
+        self.host.handle({'event': 'minimized', 'value': True})
+        self.host.hide()
+        self.host.handle({'event': 'minimized', 'value': False})
+        self.host.backend.snapshot.assert_called_once()
+
+    def test_editing_only_acknowledges_without_database_refresh(self):
+        self.host.ready = self.host.visible = True
+        self.host.backend.execute.return_value = None
+        self.host.handle({'action': 'window.editing', 'payload': {'editing': True}, 'id': 'focus'})
+        self.assertTrue(self.host.outgoing.get_nowait()['ok'])
+        self.host.backend.snapshot.assert_not_called()
+
+    def test_hidden_child_slows_polling_and_show_resumes(self):
+        self.host.process = Mock()
+        self.host.ready = True
+        self.host.connection = Mock()
+        self.host.connection.poll.return_value = False
+        self.host.app.root = Mock()
+        self.host.poll()
+        self.host.app.root.after.assert_called_once_with(250, self.host.poll)
+        self.host.show()
+        self.host.app.root.after_cancel.assert_called_once()
+        self.host.app.root.after.assert_called_with(40, self.host.poll)
 
     def test_repeated_show_reuses_child_and_refresh_throttles(self):
         self.host.process = Mock()

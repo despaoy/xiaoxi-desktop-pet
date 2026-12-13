@@ -263,8 +263,9 @@ class FocusPage(QWidget):
         self.owner.dispatch('settings.focused', {'enabled': bool(value)}, self.focus_mode)
 
     def _stop(self):
+        revision = self.snapshot.get('timer_revision', 0)
         if _confirm(self, '结束当前计时', '结束这一轮计时？未到期的一轮不会计入完成记录。'):
-            self.owner.dispatch('timer.stop', {}, self.stop_button)
+            self.owner.dispatch('timer.stop', {'timer_revision': revision}, self.stop_button)
 
     def _selection_state(self):
         for widget in getattr(self, 'todo_selection_buttons', []):
@@ -313,11 +314,16 @@ class FocusPage(QWidget):
         item = None if create else self._selected_row('reminders', self.reminder_table)
         if not create and item is None: return
         editor = Editor(self, '添加提醒' if create else '编辑提醒')
-        title = QLineEdit(item.get('title', '') if item else ''); title.setMaxLength(200)
+        title = QLineEdit(item.get('title', '') if item else ''); title.setMaxLength(300)
         editor.form.addRow('提醒内容', title)
         when = editor.when = QComboBox(); when.addItems(['指定日期与时间', '多久以后'])
         editor.form.addRow('时间方式', when)
-        initial = datetime.fromisoformat(item['due']) if item else datetime.now() + timedelta(minutes=30)
+        try:
+            initial = datetime.fromisoformat(item['due']) if item else datetime.now() + timedelta(minutes=30)
+        except (ValueError, TypeError, KeyError):
+            initial = datetime.now() + timedelta(minutes=30)
+        if item and item.get('schedule_error'):
+            editor.error.setText('原提醒时间或重复规则无效，请确认新时间。保存后恢复提醒。')
         date = editor.date = QDateEdit(QDate(initial.year, initial.month, initial.day))
         date.setCalendarPopup(True); date.setDisplayFormat('yyyy-MM-dd'); date.setAccessibleName('提醒日期')
         hour = editor.hour = QComboBox(); hour.addItems([f'{i:02d}' for i in range(24)]); hour.setCurrentIndex(initial.hour); hour.setAccessibleName('小时')
@@ -337,7 +343,14 @@ class FocusPage(QWidget):
         repeat=editor.repeat=QComboBox()
         for key,text in REPEAT_LABELS.items():repeat.addItem(text,key)
         repeat.setCurrentIndex(max(0,repeat.findData(repeat_kind(item or {}))))
-        interval=editor.interval=QSpinBox();interval.setRange(1,525600);interval.setValue(int((item or {}).get('interval') or 60));interval.setSuffix(' 分钟一次')
+        interval = editor.interval = QSpinBox()
+        interval.setRange(1, 525600)
+        try:
+            value = int((item or {}).get('interval') or 60)
+        except (TypeError, ValueError, OverflowError):
+            value = 60
+        interval.setValue(max(1, min(525600, value)))
+        interval.setSuffix(' 分钟一次')
         editor.form.addRow('重复规则',repeat);editor.form.addRow('间隔',interval)
         preview=editor.time_preview=label('', 'muted');editor.form.addRow('确认时间',preview)
         def selected_time():
@@ -422,7 +435,7 @@ class FocusPage(QWidget):
             self.todo_empty.setVisible(not todos)
         mode=self.reminder_filter.currentIndex()
         reminders=[r for r in snapshot.get('reminders',[]) if mode==3 or (mode==0 and not r.get('done') and not r.get('paused')) or (mode==1 and not r.get('done') and r.get('paused')) or (mode==2 and r.get('done'))]
-        reminders=sorted(reminders,key=lambda r:r.get('due',''),reverse=mode==2)
+        reminders=sorted(reminders,key=lambda r:str(r.get('due','')),reverse=mode==2)
         signature = json.dumps(reminders, sort_keys=True, ensure_ascii=False)
         if signature != self._reminders_signature:
             self._reminders_signature = signature
@@ -434,7 +447,7 @@ class FocusPage(QWidget):
                     prefix='今天' if delta==0 else '明天' if delta==1 else dt.strftime('%m-%d')
                     due=f'{prefix} {dt:%H:%M}'
                 except (ValueError, TypeError): pass
-                state = repeat_label(item)
+                state = '需要修正时间' if item.get('schedule_error') else repeat_label(item)
                 if item.get('paused'):state += ' · 已暂停'
                 if item.get('done'): state += ' · 已提醒'
                 rows.append((item['id'], [item.get('title', ''), due, state]))

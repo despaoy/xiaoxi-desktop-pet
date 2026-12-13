@@ -114,8 +114,8 @@ class HomePage(QWidget):
                 check.setEnabled(bool(item.get('id')))
                 check.clicked.connect(lambda done, key=item.get('id'), box=check: self.toggle_task(key, done, box))
                 self.task_rows.addWidget(check)
-        reminders=[x for x in s.get('reminders',[]) if not x.get('done')]
-        reminders.sort(key=lambda x:x.get('due',''))
+        reminders=[x for x in s.get('reminders',[]) if not x.get('done') and not x.get('paused')]
+        reminders.sort(key=lambda x:str(x.get('due','')))
         self.next_reminder.setText(('下次提醒 · '+str(reminders[0].get('due',''))[5:16].replace('T',' ')+'\n'+reminders[0].get('title','')) if reminders else '暂无待提醒事项，随时可以添加。')
         actions={x['id']:x for x in s.get('actions',[])}
         sig=repr([(key,actions.get(key)) for key in s.get('favorites',[])])
@@ -230,6 +230,13 @@ class SettingsPage(QWidget):
         self.scale.actionTriggered.connect(lambda action:self.scale_commit.start() if not self.scale.isSliderDown() else None)
         self.scale.sliderReleased.connect(lambda:owner.dispatch('settings.scale',{'scale':self.scale.value()/100},self.scale))
         display.layout.addWidget(row(self.visible,label('角色大小'),self.scale,self.scale_value));l.addWidget(display)
+        self.drag_mode = QComboBox()
+        for title, mode in [('直接拖动', 'free'), ('按住 Shift 拖动', 'shift'), ('固定位置', 'locked')]:
+            self.drag_mode.addItem(title, mode)
+        self.drag_mode.setToolTip('固定位置时，单击、双击和右键仍可使用。')
+        self.drag_mode.activated.connect(lambda index: owner.dispatch(
+            'settings.drag_mode', {'mode': self.drag_mode.itemData(index)}, self.drag_mode))
+        display.layout.addWidget(row(label('拖动方式'), self.drag_mode))
         general=Card('通用');self.startup=QCheckBox('开机启动');self.startup.toggled.connect(lambda v:owner.dispatch('settings.startup',{'enabled':v},self.startup));general.layout.addWidget(self.startup)
         self.focused=QCheckBox('专注模式：减少角色动作与闲聊');self.focused.toggled.connect(lambda v:owner.dispatch('settings.focused',{'enabled':v},self.focused));general.layout.addWidget(self.focused)
         self.double=QComboBox();self.double.activated.connect(lambda index:owner.dispatch('settings.double_click',{'id':self.double.itemData(index)},self.double));general.layout.addWidget(row(label('双击角色'),self.double));l.addWidget(general)
@@ -252,7 +259,10 @@ class SettingsPage(QWidget):
         notify.layout.addWidget(label('开启后提醒只进入记录，不显示气泡；与专注模式不同。','muted'))
         history=button('通知记录','history');history.clicked.connect(owner.show_history);notify.layout.addWidget(history);l.addWidget(notify)
         shortcuts=Card('快捷键');self.hotkey=label('呼出小屋：Ctrl + Alt + P','muted');shortcuts.layout.addWidget(self.hotkey)
-        self.favorite_hotkeys=QCheckBox('启用收藏快捷键 Ctrl + Alt + 1～4（重启生效）');self.favorite_hotkeys.toggled.connect(lambda v:owner.dispatch('settings.favorite_hotkeys',{'enabled':v},self.favorite_hotkeys));shortcuts.layout.addWidget(self.favorite_hotkeys)
+        self.favorite_hotkeys=QCheckBox('启用收藏热键（重启生效）');self.favorite_hotkeys.toggled.connect(lambda v:owner.dispatch('settings.favorite_hotkeys',{'enabled':v},self.favorite_hotkeys));shortcuts.layout.addWidget(self.favorite_hotkeys)
+        self.favorite_status = label('', 'muted')
+        self.favorite_status.setWordWrap(True)
+        shortcuts.layout.addWidget(self.favorite_status)
         f=button('编辑四个常用操作','edit');f.clicked.connect(owner.edit_favorites);shortcuts.layout.addWidget(f);l.addWidget(shortcuts)
         self.plugins=Card('插件');self.plugin_rows=QVBoxLayout();self.plugins.layout.addLayout(self.plugin_rows);self.plugins.layout.addWidget(label('更改启用状态后重启生效。插件按当前用户权限运行，只安装可信代码。','muted'))
         folder=button('打开插件目录','folder');folder.clicked.connect(lambda:owner.dispatch('plugins.open',{},folder));self.plugins.layout.addWidget(folder);l.addWidget(self.plugins)
@@ -263,7 +273,6 @@ class SettingsPage(QWidget):
         run=Card('后台运行');run.layout.addWidget(label('收起小屋不会退出桌宠，计时和提醒继续运行。','muted'))
         quit_button=button('退出桌宠','close');quit_button.clicked.connect(owner.confirm_exit);run.layout.addWidget(quit_button)
         l.addWidget(CardColumns(display,general,self.motion_card,notify,shortcuts,self.plugins,data,run))
-        self.favorite_hotkeys.setText('启用收藏热键（重启生效）');self.favorite_hotkeys.setToolTip('Ctrl + Alt + 1～4')
         self.focused.setText('专注模式：减少动作与闲聊')
         opened.setText('数据目录')
         l.addStretch()
@@ -275,6 +284,9 @@ class SettingsPage(QWidget):
             self.scale_value.setText(f'{self.scale.value()}%')
         self.scale.setEnabled(bool(settings.get('renderer_mode',False)) and not self.owner.is_pending(self.scale))
         self.scale.setToolTip('桌面角色大小')
+        if not self.owner.is_pending(self.drag_mode):
+            with QSignalBlocker(self.drag_mode):
+                self.drag_mode.setCurrentIndex(max(0, self.drag_mode.findData(settings.get('drag_mode', 'free'))))
         prefs = settings.get('behavior', {})
         if not isinstance(prefs, dict):
             prefs = {}
@@ -286,7 +298,12 @@ class SettingsPage(QWidget):
             with QSignalBlocker(self.frequency):
                 self.frequency.setCurrentIndex(self.frequency.findData(prefs.get('frequency', 'normal')))
             self.frequency.setEnabled(self.motion_controls['actions'].isChecked())
-        for control,value in [(self.startup,settings.get('startup',False)),(self.focused,s.get('focused',False)),(self.dnd,s.get('dnd',False)),(self.favorite_hotkeys,settings.get('favorite_hotkeys',False))]:
+        if not self.owner.is_pending(self.startup):
+            startup = settings.get('startup')
+            self.startup.setEnabled(startup is not None)
+            self.startup.setText('开机启动' if startup is not None else '开机启动（读取失败）')
+            set_checked(self.startup, bool(startup))
+        for control,value in [(self.focused,s.get('focused',False)),(self.dnd,s.get('dnd',False)),(self.favorite_hotkeys,settings.get('favorite_hotkeys',False))]:
             if not self.owner.is_pending(control):set_checked(control,value)
         actions=[a for a in s.get('actions',[]) if a.get('category')=='companion'];ids=[self.double.itemData(i) for i in range(self.double.count())]
         if ids!=[a['id'] for a in actions] and not self.double.view().isVisible():
@@ -295,6 +312,13 @@ class SettingsPage(QWidget):
                 for a in actions:self.double.addItem(a['title'],a['id'])
         if not self.owner.is_pending(self.double):
             with QSignalBlocker(self.double):self.double.setCurrentIndex(self.double.findData(settings.get('double_click','companion.idle')))
+        info = '收藏操作：Ctrl + Alt + 1～4'
+        if settings.get('favorite_hotkeys_active'):
+            registered = settings.get('favorite_registered', [])
+            missing = [str(slot + 1) for slot in range(4) if slot not in registered]
+            if missing:
+                info += ' · 未注册成功的数字键 ' + '、'.join(missing)
+        self.favorite_status.setText(info)
         self.hotkey.setText('呼出小屋：Ctrl + Alt + P'+('' if settings.get('hotkey_registered') else ' · 未注册成功，可单击角色或使用托盘'))
         sig=repr(s.get('plugins',[]))
         if sig!=self.plugin_sig:

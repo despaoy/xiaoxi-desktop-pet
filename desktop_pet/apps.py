@@ -335,8 +335,18 @@ def resolve_key(raw, overrides=None):
     if raw is None:
         return _apply_override(SELF_ENTRY, overrides)
     key = str(raw).strip()
+    # Older reads could accidentally prepend raw: to an already canonical id.
+    while key.startswith(('raw:raw:', 'raw:app:')):
+        key = key[4:]
     if key in ENTRIES:
         return _apply_override(ENTRIES[key], overrides)
+    if key.startswith(('app:', 'raw:')):
+        # A cold start has no process metadata yet. Don't shadow later live
+        # metadata or change the key used by limits, categories and grouping.
+        prefix, _, name = key.partition(':')
+        entry = AppEntry(key, clean_name(name), 'other',
+                         source='metadata' if prefix == 'app' else 'raw')
+        return _apply_override(entry, overrides)
     name = Path(key).name
     lower = name.lower()
     if lower in ALIASES:

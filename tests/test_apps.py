@@ -15,6 +15,21 @@ class AppIdentityTests(unittest.TestCase):
         self.assertEqual(apps.resolve_key('steamwebhelper.exe').id, 'steam')
         self.assertEqual(apps.resolve_key('TRAE_CN-Setup-x64.tmp').id, 'trae-installer')
 
+    def test_cold_dynamic_keys_keep_identity_and_allow_later_metadata(self):
+        from unittest.mock import patch
+        with patch.dict(apps.ENTRIES), patch.dict(apps.ALIASES):
+            for key in ('app:rare-application', 'raw:rare_process.exe'):
+                cold = apps.resolve_key(key, {key: '娱乐'})
+                self.assertEqual(cold.id, key)
+                self.assertEqual(cold.category, 'fun')
+                self.assertNotIn(':', cold.display)
+                self.assertEqual(apps.resolve_key('raw:' + key).id, key)
+                self.assertNotIn(key, apps.ENTRIES)
+            with patch.object(apps, 'metadata', return_value={'ProductName': 'Rare Application'}):
+                live = apps.resolve_info(ProcessInfo(23, 'C:/apps/rare.exe', 'rare.exe', 'private'))
+            self.assertEqual(live.id, 'app:rare-application')
+            self.assertEqual(apps.resolve_key(live.id).display, 'Rare Application')
+
     def test_installer_and_shell_are_hidden(self):
         self.assertTrue(apps.resolve_key('TRAE_CN-Setup-x64.tmp').hidden)
         self.assertTrue(apps.resolve_key('PickerHost.exe').hidden)
@@ -45,6 +60,43 @@ class UsageGroupingTests(unittest.TestCase):
     def tearDown(self):
         self.store.close()
         self.temp.cleanup()
+
+    def test_range_groups_each_day_and_resolves_keys_once_without_stale_overrides(self):
+        from unittest.mock import patch
+        days = ['2026-12-11', '2026-12-12', '2026-12-13']
+        for day in days[::2]:
+            for key in ('chrome', 'chrome.exe', 'PickerHost.exe', 'app:novel-editor'):
+                self.store.add_usage(day, key, 10)
+        queries = []
+        self.store.db.set_trace_callback(queries.append)
+        with patch.object(apps, 'resolve_key', wraps=apps.resolve_key) as resolve:
+            results = self.store.usage_days(days)
+        self.store.db.set_trace_callback(None)
+        self.assertEqual(len([q for q in queries if 'FROM usage' in q]), 1)
+        self.assertEqual(resolve.call_count, 4)
+        self.assertEqual(list(results), days)
+        self.assertEqual(results[days[1]], [])
+        self.assertEqual(results[days[0]], results[days[2]])
+        self.assertEqual([(r.id, r.seconds, r.variants) for r in results[days[0]]],
+                         [('chrome', 20, 2), ('app:novel-editor', 10, 1)])
+        self.store.set('plugin.usage.categories', {'app:novel-editor': '娱乐'})
+        self.assertEqual(self.store.usage_days(days)[days[0]][1].category, 'fun')
+
+    def test_failed_grouping_does_not_report_unfiltered_total(self):
+        from unittest.mock import patch
+        self.store.add_usage('2026-12-12', 'PickerHost.exe', 120)
+        with patch.object(apps, 'resolve_key', side_effect=ValueError('invalid category')):
+            with self.assertRaises(ValueError):
+                self.store.usage_total('2026-12-12')
+
+    def test_interrupted_midnight_write_leaves_neither_half_committed(self):
+        def intervals():
+            yield '2026-12-11', 0.5
+            raise OSError('interrupted')
+        with self.assertRaises(OSError):
+            self.store.add_usage_intervals('chrome', intervals())
+        self.assertFalse(self.store.db.in_transaction)
+        self.assertEqual(self.store.usage('2026-12-11'), [])
 
     def test_variants_and_canonical_rows_are_merged(self):
         day = '2026-10-22'

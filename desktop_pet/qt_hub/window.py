@@ -7,7 +7,7 @@ import time
 import uuid
 import weakref
 from datetime import datetime
-from PySide6.QtCore import Qt, QTimer, QRectF, QPoint
+from PySide6.QtCore import QEvent, Qt, QTimer, QRectF, QPoint
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QShortcut, QKeySequence, QIcon
 from PySide6.QtWidgets import (QApplication,QWidget,QHBoxLayout,QVBoxLayout,QScrollArea,
     QStackedWidget,QButtonGroup,QFrame,QLineEdit,QTextEdit,QPlainTextEdit,QComboBox,
@@ -87,8 +87,10 @@ def theme_style(dark):
 
 
 class HubWindow(QWidget):
-    def __init__(self,send_command,on_hide=None,preview=False):
+    def __init__(self,send_command,on_hide=None,preview=False,*,on_minimized=None):
         super().__init__();self.send_command=send_command;self.on_hide=on_hide;self.preview=preview
+        self.on_minimized = on_minimized
+        self.snapshot_failed = False
         self.snapshot={};self.pending={};self.pending_keys={};self.dialogs=[];self.drag_origin=None;self.last_editing=False;self.suspended_dialogs=[]
         self.setObjectName('cozyRoot');self.setWindowTitle('小汐的小屋');self.setWindowFlags(Qt.WindowType.Window|Qt.WindowType.FramelessWindowHint|Qt.WindowType.WindowMinimizeButtonHint)
         self.setWindowIcon(QIcon(str(BASE/'assets/ui/app-icon.ico')))
@@ -218,7 +220,10 @@ class HubWindow(QWidget):
         return any(ref and ref() is widget for _,ref,_,_,_ in self.pending.values())
 
     def dispatch(self,action,payload=None,source_button=None,on_success=None):
-        payload=payload or {};key=action+'\0'+json.dumps(payload,sort_keys=True,ensure_ascii=False)
+        payload = dict(payload or {})
+        if action.startswith('timer.') or (action == 'action.invoke' and payload.get('id') in ('productivity.focus', 'productivity.stop')):
+            payload.setdefault('timer_revision', self.snapshot.get('timer_revision', 0))
+        key=action+'\0'+json.dumps(payload,sort_keys=True,ensure_ascii=False)
         if action=='window.editing':key+='\0'+uuid.uuid4().hex
         if key in self.pending_keys:return self.pending_keys[key]
         if self.preview:
@@ -233,13 +238,21 @@ class HubWindow(QWidget):
         return request_id
 
     def apply_result(self,message):
+        if message.get('id') == 'snapshot' and not message.get('ok'):
+            self.snapshot_failed = True
+            self.stack.setEnabled(False)
+            self.toast(message.get('error') or '数据读取失败，正在重试。', True)
+            return
         widget=None
         pending=self.pending.pop(message.get('id'),None)
         if pending:
             key,ref,callback,_,_=pending;self.pending_keys.pop(key,None);widget=ref() if ref else None
             if widget is not None and isValid(widget):widget.setEnabled(True)
         else:callback=None
-        if message.get('snapshot'):self.apply_snapshot(message['snapshot'])
+        if message.get('snapshot'):
+            self.apply_snapshot(message['snapshot'])
+        if pending and key.startswith('window.editing' + '\0') and message.get('ok'):
+            return
         if not message.get('ok',False):
             error=str(message.get('error') or '操作没有完成，请重试。');self.toast(error,True)
             if widget is not None and isValid(widget) and isinstance(widget.window(),QDialog):
@@ -261,6 +274,9 @@ class HubWindow(QWidget):
     def apply_snapshot(self,snapshot):
         if not isinstance(snapshot,dict) or snapshot.get('version',1)!=1:
             self.toast('界面数据版本不匹配，请检查安装文件后重启。',True);return
+        if self.snapshot_failed:
+            self.snapshot_failed = False
+            self.toast('数据读取已恢复。')
         self.snapshot=snapshot;self.stack.setEnabled(True)
         for page in self.page_widgets.values():page.update_snapshot(snapshot)
         self._lock_pending()
@@ -350,8 +366,18 @@ class HubWindow(QWidget):
             if isValid(dialog):dialog.show()
         self.suspended_dialogs=[]
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and getattr(self, 'on_minimized', None):
+            was_minimized = bool(event.oldState() & Qt.WindowState.WindowMinimized)
+            if was_minimized != self.isMinimized():
+                self.on_minimized(self.isMinimized())
+
     def restore(self):
-        self.showNormal()
+        # Clear just WindowMinimized, preserving the user's maximized layout.
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
         self.raise_()
         self.activateWindow()
 

@@ -21,7 +21,7 @@ from desktop_pet.actions import ActionRegistry
 from desktop_pet.navigation import Navigation
 from desktop_pet.services import AppState, NotificationService
 from desktop_pet import windowing
-from desktop_pet.paths import user_data_home, migrate_legacy_data
+from desktop_pet.paths import user_data_home, migrate_legacy_data, repository_updater
 
 NOTIFICATION_EVENTS = {
     '休息一下吧': 'break', '应用使用提醒': 'limit', '到时间了': 'reminder',
@@ -120,19 +120,24 @@ class App(Navigation):
         self.move_pet(x,y)
         self.tooltip = None
         self.hover_job = None
-        if self.renderer_mode:
+        if self.renderer_mode and not self.pet_hidden:
             self.start_renderer()
+        elif self.background:
+            logging.info('Background startup: WebP deferred until first show')
         if not smoke:
             self.root.after(1000, self.tick)
             self.root.after(100, self.poll_hotkey)
             self.root.after(1500,lambda:self.react('greeting'))
         if getattr(sys, 'frozen', False) and not smoke:
-            updater = APP_HOME.parent.parent / 'update-desktop.ps1'
-            if updater.is_file():
-                import subprocess
-                subprocess.Popen(['powershell.exe', '-NoProfile', '-NonInteractive',
-                                  '-ExecutionPolicy', 'Bypass', '-File', str(updater), '-Auto'],
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                updater = repository_updater(APP_HOME)
+                if updater:
+                    import subprocess
+                    subprocess.Popen(['powershell.exe', '-NoProfile', '-NonInteractive',
+                                      '-ExecutionPolicy', 'Bypass', '-File', str(updater), '-Auto'],
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+            except OSError:
+                logging.exception('Could not start the update check')
         self.start_show_listener()
         self.start_tray()
         if not smoke and not self.store.get('welcomed', False):
@@ -200,14 +205,12 @@ class App(Navigation):
             logging.exception('Tray unavailable')
             self.tray = None
             if self.background:
-                self.background = False
                 self.root.after(300, lambda: (self.set_pet_hidden(False), self.show_hub()))
 
     def verify_tray(self):
         visible = bool(self.tray and self.tray.icon.visible)
         logging.info('System tray visible=%s', visible)
         if not visible and self.background:
-            self.background = False
             self.set_pet_hidden(False)
             self.show_hub()
 
@@ -216,8 +219,8 @@ class App(Navigation):
         return max(80, round(1014 * scale)), max(80, round(1387 * scale))
 
     def move_pet(self, x,y):
-        x = max(0, min(int(x), self.root.winfo_screenwidth()-self.pet_width))
-        y = max(0, min(int(y), self.root.winfo_screenheight()-self.pet_height))
+        # Keep Qt coordinates, including negative origins. Qt knows the current screens.
+        x, y = int(x), int(y)
         self.pet_x, self.pet_y = x, y
         self.pet.geometry(f'{self.pet_width}x{self.pet_height}+{x}+{y}')
 
@@ -276,6 +279,7 @@ class App(Navigation):
                     logging.warning('WebP console warning: %s', text)
             elif name == 'ready':
                 host.ready = True
+                host.state(dragMode=self.store.get('pet.drag_mode', 'free'), visible=not self.pet_hidden)
                 if getattr(host, 'pending_clip', None):
                     host.state(clip=host.pending_clip)
                     host.pending_clip = None
@@ -283,6 +287,10 @@ class App(Navigation):
                 self.pet.withdraw()
                 self.close_renderer_failure()
                 logging.info('WebP ready: renderer PID %s, scale %.2f', host.process.pid, self.renderer_scale)
+            elif name == 'drag_start':
+                self.cancel_pet_click()
+                self.close_context_popup()
+                self.leave()
             elif name == 'click':
                 self.pet_click()
             elif name == 'action_started':
@@ -315,7 +323,7 @@ class App(Navigation):
             self.renderer_failed('渲染进程退出',
                 f'渲染进程已退出（exit code {code if code is not None else "未知"}），形象无法显示。')
             return
-        self.root.after(100, self.poll_renderer)
+        self.root.after(250 if self.pet_hidden and host.ready else 100, self.poll_renderer)
 
     def renderer_context(self):
         # Only whether our own input has focus is shared, never typed content.
@@ -339,7 +347,11 @@ class App(Navigation):
         elif action == 'hub':
             self.show_hub()
         elif action == 'startup':
-            self.set_startup_enabled(not platform_win.startup_enabled())
+            current = platform_win.startup_enabled()
+            if current is None:
+                messagebox.showerror('开机自启', '无法读取开机启动状态，未进行更改。', parent=self.root)
+                return
+            self.set_startup_enabled(not current)
         elif action == 'exit':
             self.close()
 
@@ -475,7 +487,9 @@ class App(Navigation):
         self.toggle_context_popup(event.x_root, event.y_root)
 
     def hover(self, event):
-        self.hover_job = self.root.after(650,self.show_tooltip)
+        self.leave()
+        if not self.pet_hidden and getattr(self, 'context_popup', None) is None:
+            self.hover_job = self.root.after(650, self.show_tooltip)
 
     def leave(self, event=None):
         if self.hover_job:
@@ -487,7 +501,11 @@ class App(Navigation):
 
     def show_tooltip(self):
         self.hover_job = None
-        minutes = int(self.store.usage_total(datetime.now().date().isoformat()) // 60)
+        try:
+            minutes = int(self.store.usage_total(datetime.now().date().isoformat()) // 60)
+        except Exception:
+            logging.exception('Usage tooltip unavailable')
+            minutes = None
         self.tooltip = tk.Toplevel(self.root)
         self.draw_usage_bubble(self.tooltip, minutes)
         self.tooltip.bind('<Button-1>', lambda e: self.show_panel('usage'))
@@ -501,17 +519,15 @@ class App(Navigation):
         if platform_win.IS_WINDOWS:
             window.attributes('-transparentcolor', key)
         font = tkfont.Font(root=window, family='Microsoft YaHei UI', size=11)
-        label = f'已用 {minutes} 分钟'
+        label = '统计读取失败' if minutes is None else f'已用 {minutes} 分钟'
         pad = max(10, font.metrics('linespace') // 2)
         width = font.measure(label) + 4 * pad
         height = font.metrics('linespace') + 2 * pad
         tail = pad
-        cx = self.pet_x + self.pet_width // 2
-        top = self.visual_top()
-        below = top < height + tail + 3
-        x = max(0, min(cx - width // 2, self.root.winfo_screenwidth() - width))
-        y = top + self.pet_height if below else top - height - tail
-        y = max(0, min(y, self.root.winfo_screenheight() - height - tail))
+        from desktop_pet.menu import popup_anchor
+        pet, area = popup_anchor(self)
+        cx = (pet[0] + pet[2]) // 2
+        x, y, below = windowing.bubble_position(pet, area, width, height + tail)
         tip = max(2 * pad, min(width - 2 * pad, cx - x))
         c = tk.Canvas(window, width=width, height=height+tail, bg=key, highlightthickness=0)
         c.pack()
@@ -564,15 +580,21 @@ class App(Navigation):
         box.insert('1.0',text)
         box.configure(state='disabled')
 
-    def notify(self,title,body,actions=None,character_event=True):
-        if character_event and 'companion' in self.plugins.plugins:
+    def notify(self, title, body, actions=None, character_event=True):
+        self.notify_batch([(title, body, actions)], character_event=character_event)
+
+    def notify_batch(self, messages, settings=None, character_event=True):
+        decorated = []
+        speak = (character_event and 'companion' in self.plugins.plugins
+                 and self.store.get('companion.speech', True))
+        for title, body, actions in messages:
             event = NOTIFICATION_EVENTS.get(title)
-            if event:
-                if self.store.get('companion.speech',True):
-                    line = self.dialogue.choose(event,force=True)
-                    if line:
-                        body = line+'\n'+body
-        if self.notifications.publish(title, body, actions):
+            if speak and event:
+                line = self.dialogue.choose(event, force=True)
+                if line:
+                    body = line + '\n' + body
+            decorated.append((title, body, actions))
+        if self.notifications.publish_batch(decorated, settings):
             self.next_bubble()
 
     def next_bubble(self):
@@ -617,9 +639,13 @@ class App(Navigation):
         for label,callback in actions or []:
             ttk.Button(row,text=label,command=lambda cb=callback:close(cb)).pack(side='left',padx=2)
         ttk.Button(row,text='关闭',command=close).pack(side='right')
-        x = max(0,min(self.pet_x-140,self.root.winfo_screenwidth()-330))
-        y = max(0,self.visual_top()-170)
-        bubble.geometry(f'320x165+{x}+{y}')
+        from desktop_pet.menu import popup_anchor
+        bubble.update_idletasks()
+        pet, area = popup_anchor(self)
+        width = min(area[2] - area[0], max(320, bubble.winfo_reqwidth()))
+        height = min(area[3] - area[1], max(165, bubble.winfo_reqheight()))
+        x, y, _ = windowing.bubble_position(pet, area, width, height)
+        bubble.geometry(f'{width}x{height}+{x}+{y}')
         self.root.after(6500 if title=='小汐' else 20000,close)
 
     def tick(self):
@@ -628,14 +654,18 @@ class App(Navigation):
         self.root.after(1000,self.tick)
 
     def poll_hotkey(self):
-        if self.hotkey and self.hotkey.poll():
-            self.show_hub()
-        if self.hotkey:
+        try:
+            if self.hotkey is None:
+                return
+            if self.hotkey.poll():
+                self.show_hub()
             slot = self.hotkey.poll_favorite()
-            ids = self.favorite_ids()
-            if slot is not None and slot < len(ids):
-                self.invoke_action(ids[slot])
-        self.root.after(100,self.poll_hotkey)
+            if slot is not None:
+                ids = self.favorite_ids()
+                if 0 <= slot < len(ids):
+                    self.invoke_action(ids[slot])
+        finally:
+            self.root.after(100, self.poll_hotkey)
 
     def close(self):
         host = getattr(self, 'qt_hub_host', None)
@@ -674,6 +704,15 @@ class App(Navigation):
         self.root.destroy()
 
 
+def prepare_runtime_directory(data_dir):
+    # Windows login can start the executable in System32. Qt WebEngine
+    # inherits this directory and can abort before a page is created.
+    directory = Path(data_dir).resolve() if data_dir else DATA_HOME
+    if getattr(sys, 'frozen', False):
+        os.chdir(APP_HOME)
+    return directory
+
+
 def main():
     windowing.initialize()
     parser = argparse.ArgumentParser()
@@ -695,7 +734,7 @@ def main():
     if args.quit:
         platform_win.request_exit()
         return
-    directory = Path(args.data_dir) if args.data_dir else DATA_HOME
+    directory = prepare_runtime_directory(args.data_dir)
     directory.mkdir(parents=True,exist_ok=True)
     logging.basicConfig(filename=directory/'app.log',level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s',encoding='utf-8')
     mutex = None

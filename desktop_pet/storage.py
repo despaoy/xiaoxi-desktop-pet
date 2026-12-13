@@ -32,8 +32,15 @@ class Store:
             self.db.executemany('INSERT INTO events VALUES (?,?,?)', events)
 
     def add_usage(self, day, app, seconds):
-        self.db.execute('INSERT INTO usage VALUES (?,?,?) ON CONFLICT(day,app) DO UPDATE SET seconds=seconds+excluded.seconds', (day, app, seconds))
-        self.db.commit()
+        self.add_usage_intervals(app, [(day, seconds)])
+
+    def add_usage_intervals(self, app, intervals):
+        # Both sides of a midnight crossing commit together, even on disk errors.
+        with self.db:
+            self.db.executemany(
+                'INSERT INTO usage VALUES (?,?,?) ON CONFLICT(day,app) '
+                'DO UPDATE SET seconds=seconds+excluded.seconds',
+                ((day, app, seconds) for day, seconds in intervals))
 
     def usage(self, day):
         return self.db.execute('SELECT app,seconds FROM usage WHERE day=? ORDER BY seconds DESC', (day,)).fetchall()
@@ -44,24 +51,45 @@ class Store:
         New rows store an app id; old rows store exe names. Both are resolved
         on read, so history is preserved without a destructive migration.
         """
+        return self.usage_days([day], include_hidden, overrides)[day]
+
+    def usage_days(self, days, include_hidden=False, overrides=None):
+        """One read for the requested days, resolving each raw key once per query."""
         from desktop_pet import apps
+        days = tuple(days)
+        if not days:
+            return {}
         if overrides is None:
             overrides = self.get('plugin.usage.categories', {}) or {}
+        values = {day: [] for day in days}
+        entries = {}
+        placeholders = ','.join('?' for _ in days)
+        rows = self.db.execute(
+            f'SELECT day,app,seconds FROM usage WHERE day IN ({placeholders}) '
+            'ORDER BY day,seconds DESC', days)
+        for day, raw, seconds in rows:
+            if raw not in entries:
+                entries[raw] = apps.resolve_key(raw, overrides)
+            values[day].append((entries[raw], seconds))
+        return {day: self._group_records(rows, include_hidden) for day, rows in values.items()}
+
+    @staticmethod
+    def _group_records(rows, include_hidden):
+        from desktop_pet import apps
         grouped = {}
-        for raw, seconds in self.usage(day):
-            entry = apps.resolve_key(raw, overrides)
+        for entry, seconds in rows:
             if entry.hidden and not include_hidden:
                 continue
             item = grouped.setdefault(entry.id, {
                 'display': entry.display, 'category': entry.category,
-                'seconds': 0.0, 'variants': set(),
+                'seconds': 0.0, 'variants': 0,
                 'hidden': entry.hidden, 'self': entry.self_process,
             })
             item['seconds'] += seconds
-            item['variants'].add(str(raw))
+            item['variants'] += 1  # (day, app) is the primary key
         records = [
             apps.UsageRecord(key, value['display'], value['category'],
-                             value['seconds'], variants=len(value['variants']),
+                             value['seconds'], variants=value['variants'],
                              hidden=value['hidden'], self_process=value['self'])
             for key, value in grouped.items()
         ]
@@ -69,10 +97,7 @@ class Store:
         return records
 
     def usage_total(self, day):
-        try:
-            return sum(record.seconds for record in self.usage_records(day))
-        except Exception:
-            return sum(seconds for _, seconds in self.usage(day))
+        return sum(record.seconds for record in self.usage_records(day))
 
     def event(self, at, kind, value=1):
         self.db.execute('INSERT INTO events VALUES (?,?,?)', (at, kind, value))
