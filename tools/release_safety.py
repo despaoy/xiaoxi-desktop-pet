@@ -15,8 +15,7 @@ DB_SUFFIXES = ('.sqlite', '.sqlite3', '.db', '.sqlite-wal', '.sqlite-shm',
                '.sqlite-journal', '.sqlite3-journal', '.db-journal')
 
 
-def is_link(path):
-    metadata = path.lstat()  # Propagate permission/I/O errors, never treat as clean.
+def is_link(metadata):
     return (stat.S_ISLNK(metadata.st_mode) or
             bool(getattr(metadata, 'st_file_attributes', 0) &
                  getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)))
@@ -28,7 +27,7 @@ def audit_distribution(directory):
         root_metadata = root.lstat()
     except FileNotFoundError:
         return []  # A first build has no output yet.
-    if is_link(root):
+    if is_link(root_metadata):
         raise ValueError('Distribution directory must not be a link or reparse point')
     if not stat.S_ISDIR(root_metadata.st_mode):
         raise ValueError('Distribution path is not a directory')
@@ -41,12 +40,13 @@ def audit_distribution(directory):
             for entry in entries:
                 path = Path(entry.path)
                 name = entry.name.lower()
-                linked = is_link(path)
+                metadata = entry.stat(follow_symlinks=False)
+                linked = is_link(metadata)
                 if (linked or name in DATA_NAMES or
                         name.endswith(DB_SUFFIXES) or name.endswith('.log') or
                         name.startswith('app.log.') or name == 'xiaoxi-install-pending'):
                     findings.append(path.relative_to(root).as_posix())
-                if not linked and entry.is_dir(follow_symlinks=False):
+                if not linked and stat.S_ISDIR(metadata.st_mode):
                     pending.append(path)
     return sorted(findings)
 

@@ -3,40 +3,134 @@ new QWebChannel(qt.webChannelTransport,channel=>{
  const bridge=channel.objects.pet,pet=document.getElementById('pet');
  const duration = new Map([['nod',1818],['wave',4000],['think',4438]]);
  const cache = new Map();
- let serial=0, timer, url, layer;
- function reset(){
+ let serial=0, timer, url, layer, active, pending, loading, run;
+ let library=new Map();
+ function cancelPending(){
    ++serial;
+   if(pending) URL.revokeObjectURL(pending);
+   pending=loading=null;
+ }
+ function clearLayer(){
    clearTimeout(timer);
    if(layer) layer.remove();
    if(url) URL.revokeObjectURL(url);
-   layer=url=null;
+   run=active=layer=url=null;
    pet.style.opacity='1';
  }
+ function reset(){cancelPending();clearLayer()}
+ function load(name,custom=false){
+   if(!custom && cache.has(name)) return cache.get(name);
+   const path=custom ? 'library/'+name : 'actions/'+name+'.webp';
+   const request=fetch(path).then(r=>{
+     if(!r.ok) throw Error(r.status);
+     return r.blob();
+   });
+   if(!custom){
+     cache.set(name,request);
+     request.catch(()=>cache.delete(name));
+   }
+   return request;
+ }
+ // Original frame ranges: anticipate, hold, lower the hand, settle.
+ // Each pair assigns milliseconds per source frame up to the given frame.
+ const returns={
+   think:[[30,10],[124,2.4],[164,8.5],[213,3.4]],
+   wave:[[46,9],[107,3.6],[153,7.5],[192,4]],
+   nod:[[46,10],[80,4]]
+ };
+ function returnFrame(name,from,elapsed){
+   for(const [end,ms] of returns[name]){
+     if(from>=end) continue;
+     const span=(end-from)*ms;
+     if(elapsed<span) return from+Math.floor(elapsed/ms);
+     elapsed-=span;
+     from=end;
+   }
+   return Infinity;
+ }
+ function queue(name){
+   if(!run){play(name);return}
+   // Only the newest request survives, without starting the return twice.
+   run.next=name;
+   run.exit ??= {at:performance.now(),from:run.frame};
+ }
+ async function animate(name,blob,ticket){
+   const decoder=new ImageDecoder({type:'image/webp',data:await blob.arrayBuffer()});
+   let clip;
+   try {
+     await decoder.tracks.ready;
+     if(ticket!==serial) return;
+     const count=decoder.tracks.selectedTrack.frameCount;
+     const canvas=document.createElement('canvas');
+     const ctx=canvas.getContext('2d');
+     const first=await decoder.decode({frameIndex:0});
+     if(ticket!==serial){first.image.close();return}
+     canvas.width=first.image.displayWidth;
+     canvas.height=first.image.displayHeight;
+     canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;object-position:center bottom;pointer-events:none';
+     ctx.drawImage(first.image,0,0);
+     first.image.close();
+     clearLayer();
+     run=clip={frame:0};
+     active=name;loading=null;layer=canvas;
+     document.body.appendChild(canvas);
+     pet.style.opacity='0';
+     bridge.actionStarted(name);
+     const start=performance.now(),ms=duration.get(name);
+     while(run===clip){
+       const now=await new Promise(requestAnimationFrame);
+       if(run!==clip) return;
+       let index=Math.floor((now-start)*count/ms);
+       if(clip.exit){
+         const {at,from}=clip.exit;
+         index=returnFrame(name,from,now-at);
+       }
+       if(index<=clip.frame) continue;
+       if(index>=count) break;
+       const {image}=await decoder.decode({frameIndex:index});
+       try{
+         if(run!==clip) return;
+         ctx.clearRect(0,0,canvas.width,canvas.height);
+         ctx.drawImage(image,0,0);
+         clip.frame=index;
+       }finally{image.close()}
+     }
+     if(run===clip){
+       clearLayer();
+       if(clip.next && clip.next!=='idle') play(clip.next);
+     }
+   }finally{decoder.close()}
+ }
  async function play(name){
-   reset();
-   if(!duration.has(name)) return;
+   const custom=library.has(name);
+   if(!custom && !duration.has(name)){reset();return}
+   cancelPending();
+   loading=name;
    const ticket=serial;
    try {
-     if(!cache.has(name)) cache.set(name,fetch('actions/'+name+'.webp').then(r=>{
-       if(!r.ok) throw Error(r.status);
-       return r.blob();
-     }));
-     const blob=await cache.get(name);
+     const blob=await load(name,custom);
      if(ticket!==serial) return;
-     const img=layer=new Image();
+     if(!custom && typeof ImageDecoder==='function'){
+       await animate(name,blob,ticket);
+       return;
+     }
+     const img=new Image();
      img.style.cssText='position:absolute;inset:0;pointer-events:none';
      img.onerror=()=>{if(ticket===serial){cache.delete(name);reset();bridge.error('动作解码失败：'+name)}};
      img.onload=()=>{
        if(ticket!==serial) return;
+       // Keep the previous pose visible until the replacement is ready.
+       clearLayer();
+       layer=img;url=pending;active=name;
+       pending=loading=null;
        document.body.appendChild(img);
        pet.style.opacity='0';
        bridge.actionStarted(name);
-       timer=setTimeout(reset,duration.get(name));
+       timer=setTimeout(clearLayer,custom ? library.get(name) : duration.get(name));
      };
-     url=URL.createObjectURL(blob);
-     img.src=url;
+     pending=URL.createObjectURL(blob);
+     img.src=pending;
    } catch(e){
-     cache.delete(name);
      if(ticket!==serial) return;
      reset();
      bridge.error('动作加载失败：'+name+' ('+e.message+')');
@@ -44,26 +138,60 @@ new QWebChannel(qt.webChannelTransport,channel=>{
  }
  bridge.stateChanged.connect(raw=>{
    const state=JSON.parse(raw);
+   if(state.wheel) zoom(state.wheel,state.at);
+   if(state.library){
+     const next=new Map(Object.entries(state.library).filter(([id,ms])=>
+       /^custom_[0-9a-f]{32}$/.test(id) && Number.isInteger(ms) && ms>=200 && ms<=15000));
+     if(library.has(active) && !next.has(active)) clearLayer();
+     if(library.has(loading) && !next.has(loading)) cancelPending();
+     library=next;
+   }
+   if(typeof state.menuOpen==='boolean') menuOpen=state.menuOpen;
    if(state.dragMode) dragMode=state.dragMode;
    if(typeof state.visible==='boolean') pet.style.display=state.visible?'block':'none';
    if(state.visible===false){finishPointer(false);reset();}
-   else if(state.clip) play(state.clip);
+   else if(state.clip) queue(state.clip);
  });
- pet.onload=()=>bridge.event('ready');
+ pet.onload=()=>{
+   bridge.event('ready');
+   if(typeof requestIdleCallback==='function'){
+     const clips=duration.keys();
+     requestIdleCallback(function warm(){
+       const {value,done}=clips.next();
+       if(!done) load(value).finally(()=>requestIdleCallback(warm)).catch(()=>{});
+     });
+   }
+ };
  pet.onerror=()=>bridge.error('待机动画加载失败');
- let press=null, dragMode='free';
+ let press=null, dragMode='free', menuOpen=false, rightDismiss=false, wheel=0, lastWheel=-Infinity;
+ pet.style.cursor='pointer';
+ function zoom(delta,at){
+   if(press || menuOpen) return;
+   if(at-lastWheel>250 || Math.sign(wheel)!==Math.sign(delta)) wheel=0;
+   lastWheel=at;
+   wheel+=delta;
+   if(Math.abs(wheel)>=80){
+     bridge.event(wheel>0?'grow':'shrink');
+     wheel=0;
+   }
+ };
+ pet.onauxclick=e=>e.preventDefault();
  function finishPointer(click){
    const active=press;
    if(!active) return;
    press=null;
    if(active.dragging) bridge.endDrag();
-   else if(click && !active.moved) bridge.event('click');
+   else if(click && !active.moved) bridge.event(active.action);
+   pet.style.cursor='pointer';
    if(pet.hasPointerCapture(active.id)) pet.releasePointerCapture(active.id);
  }
  pet.onpointerdown=e=>{
-   if(e.button!==0 || press) return;
-   press={id:e.pointerId,x:e.screenX,y:e.screenY,
-          allowed:dragMode==='free'||(dragMode==='shift'&&e.shiftKey)};
+   if(e.button===2){rightDismiss=menuOpen;bridge.event('press');return;}
+   if(press || (e.button!==0 && e.button!==1)) return;
+   const action=menuOpen?'dismiss':e.button===1?'nod':e.ctrlKey?'workbench':'click';
+   press={id:e.pointerId,x:e.screenX,y:e.screenY,button:e.button,action,
+          allowed:action==='click' && (dragMode==='free'||(dragMode==='shift'&&e.shiftKey))};
+   bridge.event('press');
    pet.setPointerCapture(e.pointerId);
    bridge.event('leave');
  };
@@ -75,6 +203,7 @@ new QWebChannel(qt.webChannelTransport,channel=>{
    if(!press.allowed) return;
    if(!press.dragging){
      press.dragging=true;
+     pet.style.cursor='grabbing';
      bridge.beginDrag();
    }
    bridge.drag(Math.round(dx),Math.round(dy));
@@ -82,7 +211,7 @@ new QWebChannel(qt.webChannelTransport,channel=>{
  pet.onpointerup=e=>{
    if(press?.id!==e.pointerId) return;
    pet.onpointermove(e);
-   finishPointer(e.button===0);
+   finishPointer(e.button===press.button);
  };
  pet.onpointercancel=pet.onlostpointercapture=e=>{
    if(press?.id===e.pointerId) finishPointer(false);
@@ -92,7 +221,8 @@ new QWebChannel(qt.webChannelTransport,channel=>{
  pet.oncontextmenu=e=>{
    e.preventDefault();
    finishPointer(false);
-   bridge.event('menu');
+   bridge.event(rightDismiss||menuOpen?'dismiss':'menu');
+   rightDismiss=false;
  };
  pet.src='idle-clean.webp';
 });

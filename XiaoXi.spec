@@ -1,19 +1,44 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+import json
+import sys
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 root = Path(SPECPATH).resolve()
+# Pay the cost of decoding the built-in animations once, at build time.
+sys.path.insert(0, str(root))
+from desktop_pet.services.custom_motion import preview_bytes
+from desktop_pet.services.motion import CLIPS
+previews = root / 'build' / 'motion-previews.zip'
+previews.parent.mkdir(exist_ok=True)
+with TemporaryDirectory(dir=previews.parent) as staging:
+    pending = Path(staging) / previews.name
+    with ZipFile(pending, 'w') as archive:
+        for key in CLIPS:
+            movie, cover, *metadata = preview_bytes(root / 'assets/character/actions' / (key + '.webp'))
+            archive.writestr(key + '.webp', movie)
+            archive.writestr(key + '.png', cover)
+            archive.writestr(key + '.json', json.dumps(metadata))
+    pending.replace(previews)
+
 datas = [
+    (str(previews), 'assets/ui'),
     (str(root / 'assets/character/actions'), 'assets/character/actions'),
-    (str(root / 'assets' / 'ui'), 'assets/ui'),
+    *((str(root / 'assets/ui' / name), 'assets/ui') for name in (
+        'app-icon.ico', 'app-icon.png', 'menu-portrait-lavender.png', 'check.svg', 'expand.svg'
+    )),
     (str(root / 'assets' / 'language'), 'assets/language'),
-    (str(root / 'plugins'), 'plugins'),
+    *((str(file), file.parent.relative_to(root).as_posix())
+      for file in sorted((root / 'plugins').rglob('*'))
+      if file.is_file() and '__pycache__' not in file.parts and file.suffix.lower() not in ('.pyc', '.pyo')),
     (str(root / 'assets/character/idle.html'), 'assets/character'),
     (str(root / 'assets/character/idle-clean.webp'), 'assets/character'),
 
 ]
 hiddenimports = [
     # Plugins are shipped as source data; their imports are invisible to Analysis.
-    'tkinter.filedialog',
+    'tkinter.filedialog', 'PIL.ImageTk', 'desktop_pet.qt_hub.window',
     'desktop_pet.qt_hub', 'desktop_pet.qt_hub_host', 'desktop_pet.hub_backend',
     'uuid',
     'pystray', 'pystray._win32',

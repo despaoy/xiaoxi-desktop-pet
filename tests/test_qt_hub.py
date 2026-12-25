@@ -7,7 +7,7 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 try:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -36,9 +36,8 @@ class HubIntegrationTests(unittest.TestCase):
         self.app.renderer_scale=.8
         self.app.pet_width,self.app.pet_height=160,240
         self.app.pet_x,self.app.pet_y=100,100
-        self.app.renderer_size=lambda:(int(200*self.app.renderer_scale),int(300*self.app.renderer_scale))
+        self.app.renderer_size=lambda scale:(int(200*scale),int(300*scale))
         self.app.root=SimpleNamespace(winfo_screenwidth=lambda:1920,winfo_screenheight=lambda:1080)
-        self.app.pet=SimpleNamespace(geometry=Mock())
         self.app.renderer=None
         self.app.close_hub=lambda:None
         self.app.registry.add(Action('companion.greeting','companion','打招呼',lambda:None))
@@ -75,6 +74,26 @@ class HubIntegrationTests(unittest.TestCase):
         self.qt.processEvents()
 
     def actions(self,name): return [m for m in self.sent if m['action']==name]
+
+    def test_desktop_controls_fit_narrow_window_and_keep_pending_value(self):
+        self.window.resize(680, 460)
+        self.window.show()
+        self.window.select_page('settings')
+        self.qt.processEvents()
+        controls = self.window.page_widgets['settings'].desktop_controls
+        self.assertEqual(set(controls), {'snap', 'fullscreen', 'smooth', 'passthrough'})
+        for key, box in controls.items():
+            self.assertGreaterEqual(box.width(), box.minimumSizeHint().width())
+            self.assertTrue(box.isChecked())
+            box.click()
+            self.window.apply_snapshot(self.backend.snapshot())
+            self.assertFalse(box.isChecked())
+            self.assertFalse(box.isEnabled())
+            self.flush()
+            self.assertIs(self.store.get('pet.' + key), False)
+            self.assertFalse(box.isChecked())
+            self.assertTrue(box.isEnabled())
+        self.assertEqual(len(self.actions('settings.desktop')), 4)
 
     def test_motion_switches_round_trip(self):
         page = self.window.page_widgets['settings']
@@ -171,7 +190,6 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertFalse(self.actions('settings.startup'))
 
     def test_partial_hotkey_conflict_visible_in_settings(self):
-        from types import SimpleNamespace
         self.app.hotkey = SimpleNamespace(registered=False, favorite_hotkeys=True,
                                            favorite_registered=[0, 2, 3])
         self.window.apply_snapshot(self.backend.snapshot())
@@ -286,6 +304,22 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertEqual(self.store.get('navigation.double_click'),'companion.wave')
         self.assertNotIn('shortcuts.lock',[combo.itemData(i) for i in range(combo.count())])
 
+    def test_hub_theme_and_responsive_navigation(self):
+        from desktop_pet.qt_hub.window import theme_style
+        w = self.window
+        w.preview = True
+        w.show()
+        for width, height, dark in [(1050, 750, False), (680, 460, True)]:
+            w.dark = dark
+            w.setStyleSheet(theme_style(dark))
+            w.resize(width, height)
+            for name in w.page_names:
+                w.select_page(name)
+                self.qt.processEvents()
+                self.assertEqual(w.scrolls[name].horizontalScrollBar().maximum(), 0, name)
+            self.assertEqual(w.brand.isVisible(), width >= 830)
+            self.assertTrue(w.nav_buttons['workbench'].isChecked())
+
     def test_slider_keyboard_commits_to_real_backend(self):
         page=self.window.page_widgets['settings'];slider=page.scale
         self.assertTrue(slider.isEnabled());self.assertEqual(slider.value(),80)
@@ -293,11 +327,18 @@ class HubIntegrationTests(unittest.TestCase):
         # Timer debounce protects keyboard-driven value from polling overwrites.
         self.window.apply_snapshot(self.backend.snapshot())
         self.assertEqual(slider.value(),81)
-        QTest.qWait(250)
+        # A busy event loop may deliver the timer after the first wait.
+        self.assertLessEqual(page.scale_commit.interval(), 200)
+        for _ in range(40):
+            if self.actions('settings.scale'):
+                break
+            QTest.qWait(25)
+        QTest.qWait(200)
         self.assertEqual(len(self.actions('settings.scale')),1)
         self.flush()
         self.assertAlmostEqual(self.store.get('live2d.scale'),.81)
         self.assertEqual(self.app.renderer_scale,.81)
-        self.app.pet.geometry.assert_called_once()
+        self.assertEqual((self.app.pet_width, self.app.pet_height), (162, 243))
+        self.assertEqual(self.store.get('pet_position'), [99, 97])
 
 if __name__=='__main__':unittest.main()

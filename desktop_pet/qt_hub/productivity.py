@@ -11,27 +11,23 @@ import json
 import re
 from functools import partial
 
-from PySide6.QtCore import Qt, QDateTime, QDate, QSignalBlocker
+from PySide6.QtCore import Qt, QDate, QSignalBlocker
 from PySide6.QtWidgets import (
-    QWidget, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView, QSpinBox,
-    QProgressBar, QDialog, QDialogButtonBox, QLineEdit, QFormLayout, QComboBox,
-    QCheckBox, QDateTimeEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QDialog, QLineEdit, QFormLayout, QComboBox,
+    QCheckBox, QListWidget, QListWidgetItem, QMessageBox,
     QFileDialog, QStackedWidget, QDateEdit,
 )
 from desktop_pet.reminders import REPEAT_LABELS, repeat_kind, repeat_label
 from desktop_pet.shortcut_links import scene_ids
-from .common import button, label, duration, Scene, CardColumns
+from .common import button, label, Card, CardColumns
+from .timer_card import TimerCard
 
 
 def _card(title):
-    frame = QFrame()
-    frame.setObjectName('cozyCard')
-    layout = QVBoxLayout(frame)
-    layout.setContentsMargins(14,12,14,12)
-    layout.setSpacing(8)
-    layout.addWidget(label(title, 'cardTitle'))
-    return frame, layout
+    card = Card(title, margins=(14,12,14,12), spacing=8)
+    return card, card.layout
 
 
 def _row(*widgets):
@@ -40,8 +36,9 @@ def _row(*widgets):
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(8)
     for widget in widgets:
-        layout.addWidget(widget)
-    layout.addStretch()
+        layout.addWidget(widget, int(isinstance(widget, QLineEdit)))
+    if not any(isinstance(widget, QLineEdit) for widget in widgets):
+        layout.addStretch()
     return container
 
 
@@ -118,30 +115,18 @@ class Editor(QDialog):
         self.cancel_button = button('取消', 'close')
         self.cancel_button.clicked.connect(self.reject)
         self.outer.addWidget(_row(self.cancel_button, self.save_button))
-        self.pending = False
 
     def submit(self, command, payload):
-        if not self.save_button.isEnabled():
-            return
-        self.error.clear()
-        # Keep the dialog on failure; owner reports errors and re-enables source.
-        # A local timer isn't needed: pending requests are tracked by the owner.
-        def saved(*_):
-            self.pending = False
-            self.accept()
-        request_id = self.owner.dispatch(command, payload, source_button=self.save_button,
-                                         on_success=saved)
-        if request_id is None:
-            self.pending = False
-        return request_id
+        if self.save_button.isEnabled():
+            self.error.clear()
+            return self.owner.dispatch(command, payload, source_button=self.save_button,
+                                       on_success=lambda *_: self.accept())
 
-    def reset_failed(self):
-        self.pending = False
-        self.save_button.setEnabled(True)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.pending = False
+    def present(self):
+        editors = self.page._editors
+        editors.append(self)
+        self.finished.connect(lambda *_: editors.remove(self) if self in editors else None)
+        self.open()
 
 
 class FocusPage(QWidget):
@@ -155,50 +140,16 @@ class FocusPage(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
-        outer.addWidget(label('专注与事项', 'title'))
-        outer.addWidget(label('把注意力放在重要的事上，一点一点变得更好。', 'muted'))
-        scene = Scene('focus', '慢慢来，我陪你专心做好这一件事。', compact=True)
-        scene.setFixedHeight(86)
-        outer.addWidget(scene)
-        timer_card, content = _card('当前专注')
-        mode_row = QHBoxLayout()
-        self.status = label('暂时没有计时，先选一个舒服的时长。', 'muted')
         self.focus_mode = QCheckBox('专注模式')
         self.focus_mode.toggled.connect(self._set_focus_mode)
-        mode_row.addWidget(self.status, 1)
-        mode_row.addWidget(self.focus_mode)
-        content.addLayout(mode_row)
-        self.clock = label('25:00', 'timer');self.clock.setStyleSheet('font-size:40px;font-weight:600;')
-        self.clock.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        content.addWidget(self.clock)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 1000)
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(8)
-        content.addWidget(self.progress)
-        self.minutes = QSpinBox()
-        self.minutes.setRange(1, 240)
-        self.minutes.setValue(25)
-        self.minutes.setSuffix(' 分钟')
-        self.minutes.setAccessibleName('专注时长')
-        self.start_button = button('开始专注', 'clock', primary=True)
-        self.pause_button = button('暂停', 'pause')
-        self.resume_button = button('继续', 'play')
-        self.stop_button = button('结束', 'stop')
-        self.break_button = button('休息 5 分钟', 'leaf')
-        self.start_button.clicked.connect(lambda: self.owner.dispatch('timer.start', {'minutes': self.minutes.value()}, self.start_button))
-        self.pause_button.clicked.connect(lambda: self.owner.dispatch('timer.pause', {}, self.pause_button))
-        self.resume_button.clicked.connect(lambda: self.owner.dispatch('timer.resume', {}, self.resume_button))
-        self.stop_button.clicked.connect(self._stop)
-        self.break_button.clicked.connect(lambda: self.owner.dispatch('timer.break', {}, self.break_button))
-        content.addWidget(_row(self.minutes,self.start_button,self.break_button))
-        content.addWidget(_row(self.pause_button,self.resume_button,self.stop_button))
-        presets=[]
-        for value in (15,25,45,60):
-            b=button(f'{value}分钟','clock');b.clicked.connect(lambda checked=False,v=value:self.minutes.setValue(v));presets.append(b)
-        self.timer_presets=presets;content.addWidget(_row(*presets))
-        self.minutes.valueChanged.connect(lambda value:self.clock.setText(duration(value*60)) if not self.snapshot.get('timer') else None)
-        timer_card.setToolTip('计时完成记录计划时长，不代表实际注意力；完成计时不会自动勾选待办。')
+        heading = QHBoxLayout()
+        heading.addWidget(label('专注与事项', 'heading'), 1)
+        heading.addWidget(self.focus_mode)
+        outer.addLayout(heading)
+        self.countdown = timer_card = TimerCard(owner, self._stop)
+        self.minutes, self.clock = timer_card.minutes, timer_card.clock
+        self.start_button, self.stop_button = timer_card.start, timer_card.stop
+        self.pause_button, self.resume_button = timer_card.pause, timer_card.resume
         self.daily_summary=label('', 'muted')
 
         todo_card, content = _card('我的待办')
@@ -280,10 +231,6 @@ class FocusPage(QWidget):
         selected = _selected(table)
         return next((row for row in self.snapshot.get(key, []) if row.get('id') == selected), None)
 
-    def _show_editor(self, editor):
-        self._editors.append(editor)
-        editor.finished.connect(lambda *_: self._editors.remove(editor) if editor in self._editors else None)
-        editor.open()
 
     def _todo_editor(self, create=False):
         item = None if create else self._selected_row('todos', self.todo_table)
@@ -302,7 +249,7 @@ class FocusPage(QWidget):
             editor.submit('todo.save', payload)
         editor.save_button.clicked.connect(save)
         title.returnPressed.connect(save)
-        self._show_editor(editor)
+        editor.present()
         title.setFocus()
 
     def _delete_todo(self):
@@ -375,7 +322,7 @@ class FocusPage(QWidget):
             else:payload['due']=due.isoformat()
             if item:payload['id']=item['id']
             editor.submit('reminder.save',payload)
-        editor.save_button.clicked.connect(save);self._show_editor(editor);title.setFocus()
+        editor.save_button.clicked.connect(save);editor.present();title.setFocus()
 
     def _pause_reminder(self):
         item=self._selected_row('reminders',self.reminder_table)
@@ -394,36 +341,9 @@ class FocusPage(QWidget):
         self.snapshot = snapshot
         summary=snapshot.get('summary',{});records=snapshot.get('usage',{}).get('records',[])
         self.daily_summary.setText(f"今日小结 · 已安排专注 {summary.get('focus_minutes',0)} 分钟 · 完成待办 {summary.get('completed_todos',0)} 项"+(' · 最常用：'+records[0].get('display','') if records else ''))
-        timer = snapshot.get('timer')
-        focused = bool(snapshot.get('focused'))
-        self.focus_mode.blockSignals(True); self.focus_mode.setChecked(focused); self.focus_mode.blockSignals(False)
-        if timer:
-            if timer.get('paused'):
-                remaining = max(0, float(timer.get('remaining', 0)))
-            elif 'remaining_seconds' in timer:
-                remaining = max(0, float(timer['remaining_seconds']))
-            else:
-                try:
-                    now = datetime.fromisoformat(snapshot.get('now', datetime.now().isoformat()))
-                    remaining = max(0, (datetime.fromisoformat(timer['due']) - now).total_seconds())
-                except (TypeError, ValueError, KeyError): remaining = 0
-            total = max(1, float(timer.get('minutes', 25)) * 60)
-            self.clock.setText(duration(remaining))
-            self.status.setText(str(timer.get('kind', '专注')) + (' · 已暂停' if timer.get('paused') else ' · 正在进行'))
-            self.progress.setValue(int(min(1000, max(0, (total - remaining) / total * 1000))))
-        else:
-            self.clock.setText(duration(self.minutes.value() * 60))
-            self.status.setText('暂时没有计时，先选一个舒服的时长。')
-            self.progress.setValue(0)
-        self.start_button.setEnabled(not timer)
-        self.minutes.setEnabled(not timer)
-        self.pause_button.setVisible(not timer or not timer.get('paused'))
-        self.resume_button.setVisible(bool(timer and timer.get('paused')))
-        for b in self.timer_presets:b.setEnabled(not timer)
-        self.pause_button.setEnabled(bool(timer and not timer.get('paused')))
-        self.resume_button.setEnabled(bool(timer and timer.get('paused')))
-        self.stop_button.setEnabled(bool(timer))
-        self.break_button.setEnabled(not timer)
+        with QSignalBlocker(self.focus_mode):
+            self.focus_mode.setChecked(bool(snapshot.get('focused')))
+        self.countdown.update_snapshot(snapshot)
         todos = [r for r in snapshot.get('todos',[]) if self.todo_filter.currentIndex()==2 or bool(r.get('done'))==(self.todo_filter.currentIndex()==1)]
         signature = json.dumps(todos, sort_keys=True, ensure_ascii=False)
         if signature != self._todos_signature:
@@ -466,15 +386,12 @@ class ShortcutsPage(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
-        outer.addWidget(label('快捷工具', 'title'))
-        outer.addWidget(label('常用的东西，都在手边。场景只打开你保存的入口，不执行额外脚本。', 'muted'))
-        scene=Scene('interaction','需要的东西，我帮你放在手边。',compact=True);scene.setFixedHeight(86);outer.addWidget(scene)
+        outer.addWidget(label('快捷工具', 'heading'))
         favorites, content = _card('常用收藏');content.setContentsMargins(14,10,14,10);content.setSpacing(5)
         self.favorite_row = QHBoxLayout()
         favorite_line=QHBoxLayout();favorite_line.addLayout(self.favorite_row,1);content.addLayout(favorite_line)
         edit_favorites = button('编辑四个收藏', 'star')
         edit_favorites.clicked.connect(self._favorites)
-        self.favorite_edit_button=edit_favorites
         favorite_line.addWidget(edit_favorites)
         outer.addWidget(favorites)
         tools, content = _card('我的快捷入口')
@@ -535,10 +452,6 @@ class ShortcutsPage(QWidget):
         for widget in getattr(self, 'entry_buttons', []): widget.setEnabled(_selected(self.entries) is not None)
         for widget in getattr(self, 'scene_buttons', []): widget.setEnabled(_selected(self.scenes) is not None)
 
-    def _show_editor(self, editor):
-        self._editors.append(editor)
-        editor.finished.connect(lambda *_: self._editors.remove(editor) if editor in self._editors else None)
-        editor.open()
 
     def _entry_editor(self, create=False):
         item = None if create else self._selected_row('入口')
@@ -563,7 +476,7 @@ class ShortcutsPage(QWidget):
             if item: payload['id'] = item['id']
             editor.submit('shortcut.save', payload)
         editor.save_button.clicked.connect(save)
-        self._show_editor(editor); name.setFocus()
+        editor.present(); name.setFocus()
 
     def _scene_editor(self, create=False):
         item = None if create else self._selected_row('场景')
@@ -589,7 +502,7 @@ class ShortcutsPage(QWidget):
             if item: payload['id'] = item['id']
             editor.submit('shortcut.save', payload)
         editor.save_button.clicked.connect(save)
-        self._show_editor(editor); name.setFocus()
+        editor.present(); name.setFocus()
 
     def _launch(self, kind):
         item = self._selected_row(kind)

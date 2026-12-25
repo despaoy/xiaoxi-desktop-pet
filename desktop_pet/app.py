@@ -12,13 +12,15 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 from desktop_pet.storage import Store
+from desktop_pet.usage_views import own_process_ids
+from desktop_pet.services.workbench import Workbench
 from desktop_pet.plugin_api import PluginManager
 from desktop_pet import platform_win
 from desktop_pet.ui import style, safe
 from desktop_pet.companion import Dialogue
 from desktop_pet.webp_host import WebPHost
 from desktop_pet.actions import ActionRegistry
-from desktop_pet.navigation import Navigation
+from desktop_pet.navigation import Navigation, apply_dnd
 from desktop_pet.services import AppState, NotificationService
 from desktop_pet import windowing
 from desktop_pet.paths import user_data_home, migrate_legacy_data, repository_updater
@@ -40,18 +42,18 @@ DATA_HOME = user_data_home() if getattr(sys, 'frozen', False) else APP_HOME / 'd
 class App(Navigation):
     @property
     def focused(self):
-        return self.state.focused if hasattr(self, 'state') else getattr(self, '_focused', False)
+        return self.state.focused
 
     @focused.setter
     def focused(self, value):
-        if hasattr(self, 'state'):
-            self.state.set_focused(value)
-        else:
-            self._focused = bool(value)
+        self.state.set_focused(value)
 
     def __init__(self, data_dir=None, smoke=False,
                  renderer_no_sandbox=False, background=False):
         self.renderer = None
+        self.pet_occluded = False
+        self._fullscreen_candidate = self._fullscreen_ignored = None
+        self._fullscreen_since = 0.0
         self.store = Store(data_dir or DATA_HOME)
         self.smoke = smoke
         self.root = tk.Tk()
@@ -65,17 +67,13 @@ class App(Navigation):
         self.root.withdraw()
         style(self.root)
         self.state = AppState(self.store)
-        self.actions = []
         self.registry = ActionRegistry(lambda owner: owner in self.plugins.plugins)
         self.init_navigation()
         self.background = bool(background and not smoke)
         if self.background:
             self.pet_hidden = True
         self.tray = None
-        self.show_event = None
-        self.show_thread = None
-        self.exit_event = None
-        self.exit_thread = None
+        self.instance_listeners = []
         self.show_stop = threading.Event()
         self.show_requests = queue.Queue()
         self.bubble = None
@@ -101,12 +99,8 @@ class App(Navigation):
         except Exception:
             logging.exception('Invalid custom language; using defaults')
             self.dialogue = Dialogue(BASE/'assets/language/zh-CN.json')
-        self.pet_width, self.pet_height = self.renderer_size()
-        self.pet = tk.Toplevel(self.root)
-        self.pet.withdraw()
-        self.pet.title('小汐 · 桌面伙伴')
-        self.pet.overrideredirect(True)
-        self.pet.attributes('-topmost', True)
+        self.pet_width, self.pet_height = self.renderer_size(self.renderer_scale)
+        self.workbench = Workbench(self)
         x, y = self.store.get('pet_position', [self.root.winfo_screenwidth()-240, self.root.winfo_screenheight()-300])
         if self.renderer_mode and not self.store.get('live2d.tight_window', False):
             # Old renderer window was 330x345 with transparent margins. Keep the
@@ -117,7 +111,7 @@ class App(Navigation):
             x += round(old_center - self.pet_width / 2)
             y += round(old_bottom - self.pet_height)
             self.store.set('live2d.tight_window', True)
-        self.move_pet(x,y)
+        self.pet_x, self.pet_y = int(x), int(y)
         self.tooltip = None
         self.hover_job = None
         if self.renderer_mode and not self.pet_hidden:
@@ -126,6 +120,7 @@ class App(Navigation):
             logging.info('Background startup: WebP deferred until first show')
         if not smoke:
             self.root.after(1000, self.tick)
+            self.root.after(400, self.poll_fullscreen)
             self.root.after(100, self.poll_hotkey)
             self.root.after(1500,lambda:self.react('greeting'))
         if getattr(sys, 'frozen', False) and not smoke:
@@ -140,10 +135,6 @@ class App(Navigation):
                 logging.exception('Could not start the update check')
         self.start_show_listener()
         self.start_tray()
-        if not smoke and not self.store.get('welcomed', False):
-            if not self.background:
-                self.show_hub()
-            self.store.set('welcomed', True)
 
     def resource(self, relative):
         return BASE / relative
@@ -151,27 +142,22 @@ class App(Navigation):
     def start_show_listener(self):
         if self.smoke:
             return
-        self.show_event = platform_win.create_show_event()
-        if not self.show_event:
-            logging.warning('Show event unavailable; second launch cannot reveal the app')
-            return
-        self.show_thread = threading.Thread(
-            target=platform_win.wait_show_event,
-            args=(self.show_event, self.show_stop,
-                  lambda: self.show_requests.put(True)),
-            daemon=True)
-        self.show_thread.start()
-        self.exit_event = platform_win.create_show_event(platform_win.EXIT_EVENT_NAME)
-        if self.exit_event:
-            self.exit_thread = threading.Thread(
-                target=platform_win.wait_show_event,
-                args=(self.exit_event, self.show_stop, lambda: self.show_requests.put('exit')),
+        for command, name in [('show', platform_win.SHOW_EVENT_NAME),
+                              ('home', platform_win.HOME_EVENT_NAME),
+                              ('exit', platform_win.EXIT_EVENT_NAME)]:
+            handle = platform_win.create_show_event(name)
+            if not handle:
+                logging.warning('Instance event unavailable: %s', command)
+                continue
+            worker = threading.Thread(target=platform_win.wait_show_event,
+                args=(handle, self.show_stop, lambda cmd=command: self.show_requests.put(cmd)),
                 daemon=True)
-            self.exit_thread.start()
+            worker.start()
+            self.instance_listeners.append((worker, handle))
         self.root.after(250, self.poll_show_requests)
 
     def poll_show_requests(self):
-        requested = False
+        requested = open_home = False
         while True:
             try:
                 command = self.show_requests.get_nowait()
@@ -179,12 +165,14 @@ class App(Navigation):
                     self.close()
                     return
                 requested = True
+                open_home |= command == "home"
             except queue.Empty:
                 break
         if requested and self.root.winfo_exists():
             logging.info('Show requested by a second launch')
             self.set_pet_hidden(False)
-            self.show_hub()
+            if open_home:
+                self.show_hub()
         try:
             self.root.after(250, self.poll_show_requests)
         except Exception:
@@ -198,34 +186,23 @@ class App(Navigation):
             self.tray = Tray(self)
             self.root.after(250, self.tray.poll)
             self.root.after(1500, self.verify_tray)
-            if self.background:
-                self.root.after(1800, lambda: self.tray and self.tray.notify(
-                    '小汐在后台运行；双击桌面快捷方式即可显示角色和小屋。'))
         except Exception:
             logging.exception('Tray unavailable')
             self.tray = None
             if self.background:
-                self.root.after(300, lambda: (self.set_pet_hidden(False), self.show_hub()))
+                self.root.after(300, lambda: self.set_pet_hidden(False))
 
     def verify_tray(self):
         visible = bool(self.tray and self.tray.icon.visible)
         logging.info('System tray visible=%s', visible)
         if not visible and self.background:
             self.set_pet_hidden(False)
-            self.show_hub()
 
-    def renderer_size(self):
-        scale = (325.0 / 1448.0) * self.renderer_scale
-        return max(80, round(1014 * scale)), max(80, round(1387 * scale))
-
-    def move_pet(self, x,y):
-        # Keep Qt coordinates, including negative origins. Qt knows the current screens.
-        x, y = int(x), int(y)
-        self.pet_x, self.pet_y = x, y
-        self.pet.geometry(f'{self.pet_width}x{self.pet_height}+{x}+{y}')
-
-    def visual_top(self):
-        return self.pet_y
+    @staticmethod
+    def renderer_size(scale):
+        # Visible WebP bounds in logical desktop pixels.
+        unit = (325.0 / 1448.0) * scale
+        return max(80, round(1014 * unit)), max(80, round(1387 * unit))
 
     def start_renderer(self):
         """Start the renderer; never substitute the old Tk sprite on failure."""
@@ -258,9 +235,10 @@ class App(Navigation):
             if 'hwnd' in event:
                 self.renderer_window_id = int(event['hwnd'])
             if 'x' in event and 'y' in event:
-                # Hidden Tk pet remains the anchor for existing plugin bubbles.
                 self.pet_x, self.pet_y = int(event['x']), int(event['y'])
-                self.pet.geometry(f'+{self.pet_x}+{self.pet_y}')
+            if name in ('press', 'click', 'menu', 'hover', 'drag_start', 'nod', 'workbench', 'grow', 'shrink') and (
+                    self.pet_hidden or getattr(self, 'pet_occluded', False)):
+                continue
             if name == 'loading':
                 self.renderer_stage = event.get('stage', '加载中')
                 logging.info('WebP stage: %s', self.renderer_stage)
@@ -279,18 +257,28 @@ class App(Navigation):
                     logging.warning('WebP console warning: %s', text)
             elif name == 'ready':
                 host.ready = True
-                host.state(dragMode=self.store.get('pet.drag_mode', 'free'), visible=not self.pet_hidden)
+                host.state(dragMode=self.store.get('pet.drag_mode', 'free'),
+                           visible=not self.pet_hidden,
+                           occluded=getattr(self, 'pet_occluded', False),
+                           snap=self.store.get('pet.snap', True),
+                           smooth=self.store.get('pet.smooth', True),
+                           passthrough=self.store.get('pet.passthrough', True))
+                if getattr(self, 'custom', None):
+                    self.custom.sync_renderer()
                 if getattr(host, 'pending_clip', None):
                     host.state(clip=host.pending_clip)
                     host.pending_clip = None
                 self.renderer_stage = '运行中'
-                self.pet.withdraw()
                 self.close_renderer_failure()
                 logging.info('WebP ready: renderer PID %s, scale %.2f', host.process.pid, self.renderer_scale)
             elif name == 'drag_start':
                 self.cancel_pet_click()
                 self.close_context_popup()
                 self.leave()
+            elif name == 'press':
+                self.pet_press()
+            elif name in ('workbench', 'nod', 'grow', 'shrink', 'dismiss'):
+                self.pet_shortcut(name)
             elif name == 'click':
                 self.pet_click()
             elif name == 'action_started':
@@ -323,7 +311,57 @@ class App(Navigation):
             self.renderer_failed('渲染进程退出',
                 f'渲染进程已退出（exit code {code if code is not None else "未知"}），形象无法显示。')
             return
-        self.root.after(250 if self.pet_hidden and host.ready else 100, self.poll_renderer)
+        inactive = self.pet_hidden or getattr(self, 'pet_occluded', False)
+        self.root.after(250 if inactive and host.ready else 40, self.poll_renderer)
+
+    def reveal_after_fullscreen(self):
+        # Explicit user actions override this particular full-screen session.
+        self._fullscreen_ignored = getattr(self, '_fullscreen_candidate', None)
+        self._set_occluded(False)
+
+    def _set_occluded(self, value):
+        if getattr(self, 'pet_occluded', False) == value:
+            return
+        self.pet_occluded = value
+        if value:
+            self.cancel_pet_click()
+            self.close_context_popup()
+            self.leave()
+        if getattr(self, 'renderer', None):
+            self.renderer.state(occluded=value)
+        if not value and getattr(self, 'queue', None):
+            self.root.after_idle(self.next_bubble)
+
+    def _sample_fullscreen(self, hwnd, now):
+        if hwnd != self._fullscreen_candidate:
+            self._fullscreen_candidate = hwnd
+            self._fullscreen_since = now
+            return
+        # Brief focus changes (e.g. a volume overlay) should not flash the pet.
+        if now - self._fullscreen_since < (0.35 if hwnd else 0.7):
+            return
+        if hwnd != self._fullscreen_ignored:
+            self._fullscreen_ignored = None
+        self._set_occluded(bool(hwnd and hwnd != self._fullscreen_ignored))
+
+    def poll_fullscreen(self):
+        try:
+            window_id = getattr(self, 'renderer_window_id', None)
+            if not (self.renderer and self.renderer.ready and window_id):
+                return
+            if self.pet_hidden and not self.pet_occluded:
+                return
+            if not self.store.get('pet.fullscreen', True):
+                self._fullscreen_candidate = self._fullscreen_ignored = None
+                self._set_occluded(False)
+                return
+            hwnd = platform_win.fullscreen_window(window_id, own_process_ids(self))
+            self._sample_fullscreen(hwnd, time.monotonic())
+        except OSError:
+            logging.exception('Unable to query foreground window')
+            self._set_occluded(False)
+        finally:
+            self.root.after(400, self.poll_fullscreen)
 
     def renderer_context(self):
         # Only whether our own input has focus is shared, never typed content.
@@ -334,7 +372,7 @@ class App(Navigation):
         except (tk.TclError, KeyError):
             editing = False
         return dict(focused=self.focused, preferences=self.store.get('pet.behavior', {}),
-                    scale=self.renderer_scale, visible=not self.pet_hidden,
+                    scale=self.renderer_scale, visible=not (self.pet_hidden or getattr(self, 'pet_occluded', False)),
                     dnd=self.store.get('dnd', False),
                     speechEnabled=self.store.get('companion.speech', True),
                     notificationBusy=bool(self.bubble or self.queue),
@@ -343,7 +381,9 @@ class App(Navigation):
 
     def handle_tray(self, action):
         if action == 'toggle':
-            self.set_pet_hidden(not self.pet_hidden)
+            self.toggle_pet_visibility()
+        elif action == 'recall':
+            self.recall_pet()
         elif action == 'hub':
             self.show_hub()
         elif action == 'startup':
@@ -357,11 +397,13 @@ class App(Navigation):
 
     def set_startup_enabled(self, enabled):
         try:
-            platform_win.set_startup(bool(enabled), background=self.renderer_mode)
+            platform_win.set_startup(bool(enabled))
         except Exception as exc:
             logging.exception('Startup registration failed')
             messagebox.showerror('开机自启', f'{type(exc).__name__}: {exc}', parent=self.root)
             return False
+        if self.tray:
+            self.tray.refresh_at = 0
         logging.info('Startup registration set to %s', bool(enabled))
         return True
 
@@ -375,7 +417,6 @@ class App(Navigation):
                 logging.exception('WebP host cleanup failed')
         self.renderer_stage = '失败'
         logging.error('WebP failed [%s] %s\n%s', stage, message, detail)
-        self.pet.withdraw()
         self.show_renderer_failure(stage, message, detail)
 
     def show_renderer_failure(self, stage, message, detail):
@@ -464,6 +505,11 @@ class App(Navigation):
             except Exception:
                 logging.exception('Companion response failed: %s', event)
 
+    motion_event = character_response
+
+    def play_custom(self, key):
+        return self.workbench.rules.play(key)
+
     def react(self,event,force=False):
         if 'companion' not in self.plugins.plugins:
             return
@@ -508,7 +554,7 @@ class App(Navigation):
             minutes = None
         self.tooltip = tk.Toplevel(self.root)
         self.draw_usage_bubble(self.tooltip, minutes)
-        self.tooltip.bind('<Button-1>', lambda e: self.show_panel('usage'))
+        self.tooltip.bind('<Button-1>', lambda _: self.show_usage_dashboard())
 
     def draw_usage_bubble(self, window, minutes):
         import tkinter.font as tkfont
@@ -553,23 +599,14 @@ class App(Navigation):
         c.art = ImageTk.PhotoImage(im,master=c)
         c.create_image(0,0,anchor='nw',image=c.art)
         c.create_text(width/2,(tail if below else 0)+height/2,text=label,font=font,fill='#523f5e')
-        c.label_font = font
+        c.label_font = font  # Tk holds the name only. Keep the Python font alive.
         window.geometry(f'+{x}+{y}')
         window.deiconify()
 
-    def show_panel(self, tab=None):
-        """Keep existing plugin/menu callers on the single home window."""
-        return self.show_hub(tab)
-
     def toggle_dnd(self):
         value = not self.state.dnd
-        self.notifications.set_dnd(value)
-        if value and self.bubble:
-            self.bubble.destroy()
-            self.bubble = None
-            if self.renderer and self.renderer.ready:
-                self.renderer.state(notificationBusy=False, speechMs=0)
-        messagebox.showinfo('免打扰','已开启：提醒仅进入通知记录。' if value else '已关闭：到期提醒将显示气泡。',parent=self.pet)
+        apply_dnd(self, value)
+        messagebox.showinfo('免打扰','已开启：提醒仅进入通知记录。' if value else '已关闭：到期提醒将显示气泡。',parent=self.root)
 
     def show_history(self):
         text = '\n\n'.join(f"{x['at']} · {x['title']}\n{x['body']}" for x in self.history[-20:]) or '暂无通知'
@@ -581,13 +618,17 @@ class App(Navigation):
         box.configure(state='disabled')
 
     def notify(self, title, body, actions=None, character_event=True):
+        if title in ('Codex', '训练监视') and (self.pet_hidden or self.pet_occluded):
+            self.notifications.publish_batch([(title, body, actions)], history_only=True)
+            return
         self.notify_batch([(title, body, actions)], character_event=character_event)
 
     def notify_batch(self, messages, settings=None, character_event=True):
         decorated = []
         speak = (character_event and 'companion' in self.plugins.plugins
                  and self.store.get('companion.speech', True))
-        for title, body, actions in messages:
+        for title, message, actions in messages:
+            body = message
             event = NOTIFICATION_EVENTS.get(title)
             if speak and event:
                 line = self.dialogue.choose(event, force=True)
@@ -598,7 +639,7 @@ class App(Navigation):
             self.next_bubble()
 
     def next_bubble(self):
-        if self.bubble or not self.queue:
+        if self.bubble or not self.queue or getattr(self, 'pet_occluded', False):
             return
         notification = self.notifications.next()
         if notification is None:
@@ -620,7 +661,7 @@ class App(Navigation):
                 if self.renderer and self.renderer.ready:
                     self.renderer.state(notificationBusy=bool(self.queue), speechMs=0)
                 if callback:
-                    safe(self.pet,callback)
+                    safe(self.root, callback)
                 self.root.after(200,self.next_bubble)
         if title == '应用使用提醒' and not actions:
             import re
@@ -649,7 +690,9 @@ class App(Navigation):
         self.root.after(6500 if title=='小汐' else 20000,close)
 
     def tick(self):
-        self.plugins.call('tick',datetime.now())
+        now = datetime.now()
+        self.workbench.tick(now)
+        self.plugins.call('tick', now)
         self.refresh_navigation()
         self.root.after(1000,self.tick)
 
@@ -673,24 +716,18 @@ class App(Navigation):
             host.close()
             self.qt_hub_host = None
         self.show_stop.set()
-        if self.exit_thread:
-            self.exit_thread.join(timeout=0.5)
-            self.exit_thread = None
-        if self.exit_event:
-            platform_win.close_show_event(self.exit_event)
-            self.exit_event = None
-        if self.show_thread:
-            self.show_thread.join(timeout=0.5)
-            self.show_thread = None
-        if self.show_event:
-            platform_win.close_show_event(self.show_event)
-            self.show_event = None
+        for worker, handle in self.instance_listeners:
+            worker.join(timeout=0.5)
+            platform_win.close_show_event(handle)
+        self.instance_listeners.clear()
         if self.tray:
             self.tray.stop()
             self.tray = None
         if self.renderer:
             self.renderer.close()
             self.renderer = None
+        if getattr(self, 'workbench', None):
+            self.workbench.close()
         self.plugins.call('shutdown')
         self.store.set('pet_position',[self.pet_x,self.pet_y])
         if self.hotkey:
@@ -721,8 +758,7 @@ def main():
     parser.add_argument('--quit', action='store_true', help='保存并关闭运行中的小汐，供更新程序使用')
     parser.add_argument('--check-runtime', help=argparse.SUPPRESS)
     frozen = bool(getattr(sys, 'frozen', False))
-    parser.add_argument('--live2d', action='store_true', help=argparse.SUPPRESS)
-    parser.add_argument('--webp-no-sandbox', '--live2d-no-sandbox', dest='renderer_no_sandbox', action='store_true', default=frozen,
+    parser.add_argument('--webp-no-sandbox', dest='renderer_no_sandbox', action='store_true', default=frozen,
                         help='兼容模式：关闭 Chromium 沙箱（仅加载本机页面）')
     parser.add_argument('--home', action='store_true', help='启动时显示功能小屋')
     parser.add_argument('--background', action='store_true',
@@ -742,7 +778,10 @@ def main():
         if not args.smoke:
             mutex = platform_win.acquire_instance()
             if platform_win.IS_WINDOWS and mutex is None:
-                if platform_win.request_show():
+                if args.background and not args.home:
+                    return
+                event = platform_win.HOME_EVENT_NAME if args.home else platform_win.SHOW_EVENT_NAME
+                if platform_win.request_show(name=event):
                     logging.info('Existing instance asked to show; exiting second launch')
                     return
                 raise RuntimeError('桌宠已经在运行，请双击桌面快捷方式或按 Ctrl+Alt+P 打开面板。')

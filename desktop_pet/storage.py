@@ -11,6 +11,7 @@ class Store:
         self.db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         self.db.execute('CREATE TABLE IF NOT EXISTS usage (day TEXT, app TEXT, seconds REAL NOT NULL, PRIMARY KEY(day, app))')
         self.db.execute('CREATE TABLE IF NOT EXISTS events (at TEXT, kind TEXT, value REAL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS usage_hours (day TEXT, hour INTEGER, seconds REAL NOT NULL, PRIMARY KEY(day, hour))')
         self.db.commit()
 
     def get(self, key, default=None):
@@ -28,19 +29,44 @@ class Store:
         """
         rows = [(key, json.dumps(value, ensure_ascii=False)) for key, value in settings.items()]
         with self.db:
-            self.db.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)', rows)
-            self.db.executemany('INSERT INTO events VALUES (?,?,?)', events)
+            if rows:
+                self.db.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)', rows)
+            if events:
+                self.db.executemany('INSERT INTO events VALUES (?,?,?)', events)
 
     def add_usage(self, day, app, seconds):
         self.add_usage_intervals(app, [(day, seconds)])
 
-    def add_usage_intervals(self, app, intervals):
+    def add_usage_intervals(self, app, intervals, *, hourly=False):
+        # Only measured foreground intervals have an hour. Never spread legacy
+        # day totals over an invented timeline.
+        if hourly:
+            from desktop_pet.apps import resolve_key
+            samples = list(intervals)
+            intervals = [(day, seconds) for day, _, seconds in samples]
+            hourly = not resolve_key(app).hidden
         # Both sides of a midnight crossing commit together, even on disk errors.
         with self.db:
             self.db.executemany(
                 'INSERT INTO usage VALUES (?,?,?) ON CONFLICT(day,app) '
                 'DO UPDATE SET seconds=seconds+excluded.seconds',
                 ((day, app, seconds) for day, seconds in intervals))
+
+            if hourly:
+                self.db.executemany(
+                    'INSERT INTO usage_hours VALUES (?,?,?) ON CONFLICT(day,hour) '
+                    'DO UPDATE SET seconds=seconds+excluded.seconds', samples)
+
+    def usage_hours(self, days):
+        days = tuple(days)
+        if not days:
+            return {}
+        values = {}
+        marks = ','.join('?' for _ in days)
+        for day, hour, seconds in self.db.execute(
+                f'SELECT day,hour,seconds FROM usage_hours WHERE day IN ({marks})', days):
+            values.setdefault(day, [0.0] * 24)[hour] = seconds
+        return values
 
     def usage(self, day):
         return self.db.execute('SELECT app,seconds FROM usage WHERE day=? ORDER BY seconds DESC', (day,)).fetchall()
@@ -100,8 +126,7 @@ class Store:
         return sum(record.seconds for record in self.usage_records(day))
 
     def event(self, at, kind, value=1):
-        self.db.execute('INSERT INTO events VALUES (?,?,?)', (at, kind, value))
-        self.db.commit()
+        self.write_batch({}, [(at, kind, value)])
 
     def event_sum(self, day, kind):
         return self.db.execute('SELECT COALESCE(SUM(value),0) FROM events WHERE substr(at,1,10)=? AND kind=?', (day, kind)).fetchone()[0]

@@ -64,7 +64,7 @@ try {
     if ($pending -and (Test-Path $pending)) { Remove-Item -LiteralPath $pending }
     if ($log) { "更新完成 $(Get-Date) $latest" | Set-Content -LiteralPath $log -Encoding UTF8 }
     if (-not $NoLaunch) {
-        Start-Process -FilePath (Join-Path $PSScriptRoot 'dist\XiaoXi\XiaoXi.exe') -ArgumentList '--home'
+        Start-Process -FilePath (Join-Path $PSScriptRoot 'dist\XiaoXi\XiaoXi.exe') -WorkingDirectory (Join-Path $PSScriptRoot 'dist\XiaoXi')
     }
     Write-Host '小汐更新完成。'
 } catch {

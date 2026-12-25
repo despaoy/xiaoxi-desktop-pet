@@ -1,6 +1,6 @@
-Live2D runtime notice
+Historical Live2D runtime notice (archived V26 resources only)
 
-The current desktop character is the project's Silver Dragon V26 model
+The historical desktop character was the project's Silver Dragon V26 model
 (silver-v26-diagnostic), not the official Hiyori sample.
 
 Runtime components:
@@ -12,5 +12,5 @@ The model, textures, motion data and artwork are project assets. They are not
 covered by any code license in this repository and must not be redistributed
 without the author's permission.
 
-The vendor directory retains the upstream license files. This project does not
+The historical vendor directory contained the upstream license files. This project does not
 claim MIT (or any other) licensing for the Live2D Cubism SDK or the model.

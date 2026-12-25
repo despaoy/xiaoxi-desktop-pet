@@ -1,44 +1,62 @@
 """Production Qt view: snapshots in, validated command requests out."""
 import json
 import re
-from PySide6.QtCore import QPropertyAnimation, QEasingCurve, QSettings
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QSizeGrip
 import time
 import uuid
 import weakref
-from datetime import datetime
-from PySide6.QtCore import QEvent, Qt, QTimer, QRectF, QPoint
+
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QShortcut, QKeySequence, QIcon
 from PySide6.QtWidgets import (QApplication,QWidget,QHBoxLayout,QVBoxLayout,QScrollArea,
     QStackedWidget,QButtonGroup,QFrame,QLineEdit,QTextEdit,QPlainTextEdit,QComboBox,
-    QSpinBox,QDoubleSpinBox,QAbstractSpinBox,QDialog,QDialogButtonBox,QListWidget,QListWidgetItem,
-    QMessageBox,QSizePolicy,QAbstractItemView)
+    QAbstractSpinBox,QDialog,QDialogButtonBox,QListWidget,QListWidgetItem,
+    QMessageBox,QAbstractItemView,QGraphicsOpacityEffect,QSizeGrip)
 from shiboken6 import isValid
-from .common import button,label,Card,Scene,duration,CardColumns,BASE
+from .common import button,label,CardColumns,BASE
 from .pages import HomePage,InteractionPage,UsagePage,SettingsPage
 from .productivity import FocusPage,ShortcutsPage
+from .workbench import WorkbenchPage
 
 PAGES=[('home','小屋首页','home'),('focus','专注与事项','clock'),('interaction','动作互动','heart'),
-       ('shortcuts','快捷工具','tools'),('usage','时间回顾','chart'),('settings','设置','settings')]
+       ('shortcuts','快捷工具','tools'),('usage','时间回顾','chart'),('settings','设置','settings'),('workbench','工作台','grid')]
 STYLE='''
 QWidget { color:@ink; font-size:14px; }
 QWidget#cozyRoot, QStackedWidget, QScrollArea, QWidget#pageContent { background:transparent; }
 QLabel { background:transparent; }
-QFrame#selection { background:@selected; border-radius:13px; }
+QPushButton#clockFace { background:transparent; border:0; color:@ink; font:600 37px "Segoe UI"; padding:0; }
+QPushButton#clockFace:hover, QPushButton#clockFace:focus { color:@accent; }
+QSpinBox#clockInput { font-size:24px; color:@accent; font-weight:600; padding:0; }
+QPushButton[timerTab="true"] { padding:4px 6px; background:@soft; color:@muted; border-radius:9px; font-size:13px; border:1px solid transparent; }
+QPushButton[timerTab="true"]:hover { background:@hover; color:@accent; }
+QPushButton[timerTab="true"]:checked { background:@selected; color:@accent; border-color:@accent; font-weight:600; }
+QPushButton[stepper="true"] { border:0; background:@soft; color:@accent; font-weight:600; border-radius:17px; padding:0; }
+QPushButton[stepper="true"]:hover { background:@selected; }
+QPushButton[stepper="true"]:disabled { color:@disabled; }
+QPushButton[timerTab="true"]:focus, QPushButton[stepper="true"]:focus { border:1px solid @accent; }
+QFrame#selection { background:@selected; border-radius:11px; }
+QPushButton[chrome="true"] { background:transparent; border:1px solid transparent; color:@muted; padding:5px 8px; }
+QPushButton[chrome="true"]:hover { background:@selected; color:@accent; }
+QPushButton[chrome="true"]:focus { border-color:@accent; }
+QPushButton[metric="true"] { background:@card; color:@accent; padding:8px 2px; font-size:13px; font-weight:600; border-radius:12px; }
+QPushButton[metric="true"]:hover { background:@selected; border-color:@accent; }
+QFrame#studioBar { background:@line; border-radius:12px; }
+QPushButton[studio="true"] { border-radius:9px; padding:6px; background:transparent; border-color:transparent; }
+QPushButton[studio="true"]:hover { background:@hover; }
+QPushButton[studio="true"]:checked { background:@primary; color:white; border-color:@primary; font-weight:600; }
 QPushButton[nav="true"]:hover:!checked { background:@soft; }
 QComboBox QAbstractItemView, QMenu { background:@card; selection-background-color:@selected; }
 QTableWidget::item { padding:3px; }
 QTableCornerButton::section { background:@soft; border:none; }
 QLabel[role="title"] { font-size:20px; font-weight:700; color:@ink; }
 QLabel[role="heading"] { font-size:22px; font-weight:600; color:@ink; }
-QLabel[role="cardTitle"] { font-size:17px; font-weight:600; }
-QLabel[role="eyebrow"] { font-size:13px; color:@muted; }
+QLabel[role="cardTitle"] { font-size:16px; font-weight:600; }
+QLabel[role="eyebrow"] { font-size:13px; color:@accent; font-weight:600; }
 QLabel[role="muted"] { font-size:12px; color:@muted; }
 QLabel[role="timer"] { font-size:48px; font-weight:600; color:@ink; }
-QLabel[role="hero"] { font-size:29px; font-weight:700; }
+QLabel[role="hero"] { font-size:32px; font-weight:700; }
 QLabel[role="speech"] { font-size:16px; }
-QFrame#cozyCard { background:@card; border:1px solid @line; border-radius:17px; }
-QPushButton { background:@soft; border:1px solid @line; border-radius:11px; padding:7px 12px; }
+QFrame#cozyCard { background:@card; border:1px solid @line; border-radius:16px; }
+QPushButton { background:@soft; border:1px solid @line; border-radius:10px; padding:7px 11px; }
 QPushButton:hover { background:@hover; border-color:@hover; }
 QPushButton:pressed { background:@selected; }
 QPushButton:focus { border:1px solid @accent; }
@@ -50,19 +68,25 @@ QPushButton[nav="true"] { text-align:left; padding:12px 10px; border:1px solid t
 QPushButton[nav="true"][compact="true"] { text-align:center; padding:4px; }
 QPushButton[nav="true"]:checked { background:transparent; color:@accent; font-weight:600; }
 QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QDateTimeEdit { background:@field; border:1px solid @line; border-radius:8px; padding:7px; selection-background-color:@selected; min-height:20px; }
-QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus { border:2px solid @accent; }
-QComboBox::drop-down { border:0; width:20px; }
+QDateTimeEdit QLineEdit, QSpinBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }
+QTimeEdit { min-height:26px; font-weight:600; color:@accent; }
+QTimeEdit::up-button, QTimeEdit::down-button { width:22px; }
+QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus,QTimeEdit:focus { border:2px solid @accent; }
+QComboBox::drop-down { border:0; width:26px; }
+QComboBox::down-arrow { image:url("UI_ROOT/expand.svg"); width:14px; height:14px; }
+QComboBox { padding-right:25px; }
 QCheckBox { spacing:9px; padding:5px 1px; }
 QCheckBox::indicator { width:18px; height:18px; border-radius:5px; border:1px solid @disabled; background:@card; }
-QCheckBox::indicator:checked { background:@primary; border:2px solid @accent; }
+QCheckBox::indicator:checked { background:@primary; border:1px solid @primary; image:url("UI_ROOT/check.svg"); }
 QCheckBox:disabled { color:@disabled; }
 QSlider::groove:horizontal { height:6px; background:@soft; border-radius:3px; }
+QSlider::sub-page:horizontal { background:@primary; border-radius:3px; }
 QSlider::handle:horizontal { width:18px; margin:-6px 0; border:2px solid @primary; border-radius:9px; background:@card; }
 QProgressBar { border:none; border-radius:5px; background:@soft; min-height:9px; }
 QProgressBar::chunk { background:@accent; border-radius:5px; }
 QScrollArea { border:none; }
 QScrollBar:vertical { background:transparent; width:8px; margin:3px 0; }
-QScrollBar::handle:vertical { background:@disabled; border-radius:4px; min-height:28px; }
+QScrollBar::handle:vertical { background:@line; border-radius:4px; min-height:28px; }
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }
 QTableWidget,QListWidget { background:@card; border:1px solid @line; border-radius:10px; gridline-color:@line; }
@@ -74,16 +98,16 @@ QToolTip { background:@base; border:1px solid @line; padding:6px; color:@ink; }
 
 
 def theme_style(dark):
-    colors = {
-        'ink': ('#282641', '#efedff'), 'muted': ('#696681', '#b8b6d0'),
-        'accent': ('#604bb6', '#d1c6ff'), 'card': ('#ffffff', '#24263a'),
-        'line': ('#e6e4f2', '#393b52'), 'soft': ('#f2f0fd', '#34354e'),
-        'selected': ('#e6e1ff', '#48416e'), 'hover': ('#e9e4ff', '#454362'),
-        'disabled': ('#817f96', '#aaa8bf'), 'field': ('#fbfaff', '#1c1e30'),
-        'base': ('#f6f6fc', '#191b2a'), 'primary': ('#604bb6', '#7155bc'),
-        'active': ('#513d9f', '#8366cb')
-    }
-    return re.sub(r'@(\w+)', lambda match: colors[match[1]][int(dark)], STYLE)
+    from desktop_pet.theme import DARK, LIGHT
+    colors = (DARK if dark else LIGHT)._asdict()
+    colors.update({
+        'selected': '#393562' if dark else '#eae8ff',
+        'field': '#191d30' if dark else '#fafbfe',
+        'base': '#16192a' if dark else '#f5f7fd',
+        'primary': '#7058d3' if dark else '#6954d8',
+        'active': '#806ae3' if dark else '#5742c6',
+    })
+    return re.sub(r'@(\w+)', lambda match: colors[match[1]], STYLE).replace('UI_ROOT', (BASE/'assets/ui').as_posix())
 
 
 class HubWindow(QWidget):
@@ -101,18 +125,34 @@ class HubWindow(QWidget):
         screen=QApplication.primaryScreen().availableGeometry();self.resize(min(1120,screen.width()-24),min(790,screen.height()-24));self.setMinimumSize(min(680,screen.width()-24),min(460,screen.height()-24))
         self.move(screen.x()+(screen.width()-self.width())//2,screen.y()+(screen.height()-self.height())//2)
         outer=QVBoxLayout(self);outer.setContentsMargins(20,15,20,14);outer.setSpacing(10)
-        head=QHBoxLayout();title=label('小汐的小屋','title');head.addWidget(title);head.addStretch()
-        all_actions=button('全部操作','tools');all_actions.clicked.connect(self.show_actions);head.addWidget(all_actions)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        avatar = label()
+        avatar.setPixmap(self.windowIcon().pixmap(32, 32))
+        head.addWidget(avatar)
+        self.brand = label('小汐的小屋', 'title', False)
+        head.addWidget(self.brand)
+        head.addStretch()
+        all_actions=button('查找操作  Ctrl+K','tools');all_actions.clicked.connect(self.show_actions);head.addWidget(all_actions)
+        self.find_action = QShortcut(QKeySequence('Ctrl+K'), self)
+        self.find_action.activated.connect(self.show_actions)
         self.history_button=button('通知记录','bell');self.history_button.clicked.connect(self.show_history);head.addWidget(self.history_button)
         self.minimize_button=button('最小化','minimize');self.minimize_button.setToolTip('最小化到任务栏，点击任务栏图标恢复')
         self.minimize_button.clicked.connect(self.showMinimized);head.addWidget(self.minimize_button)
         close=button('收起','close');close.clicked.connect(self.close);head.addWidget(close);outer.addLayout(head)
-        body=QHBoxLayout();body.setSpacing(18);nav=QWidget();self.sidebar=nav;nav.setFixedWidth(156);nl=QVBoxLayout(nav);nl.setContentsMargins(0,7,0,0);nl.setSpacing(7)
+        for control in (all_actions, self.history_button, self.minimize_button, close):
+            control.setProperty('chrome', True)
+        for control in (self.minimize_button, close):
+            control.setFixedWidth(38)
+            control.setText('')
+        close.setToolTip('收起小屋')
+        body=QHBoxLayout();body.setSpacing(24);nav=QWidget();self.sidebar=nav;nav.setFixedWidth(156);nl=QVBoxLayout(nav);nl.setContentsMargins(0,7,0,0);nl.setSpacing(7)
         self.nav_group=QButtonGroup(self);self.nav_buttons={};self.page_names=[x[0] for x in PAGES]
         for index,(key,text,ico) in enumerate(PAGES):
             b=button(text,ico);b.setProperty('nav',True);b.setCheckable(True);b.setMinimumHeight(48);self.nav_group.addButton(b,index);self.nav_buttons[key]=b;nl.addWidget(b)
         nl.addStretch()
-        self.theme_button = button('浅色模式' if self.dark else '深色模式', 'spark')
+        self.theme_button = button('浅色模式' if self.dark else '深色模式', 'moon')
+        self.theme_button.setProperty('chrome', True)
         self.theme_button.clicked.connect(self.toggle_theme)
         nl.addWidget(self.theme_button)
         body.addWidget(nav)
@@ -121,15 +161,16 @@ class HubWindow(QWidget):
         self.marker.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.marker.lower()
         self.slide = QPropertyAnimation(self.marker, b'geometry', self)
-        self.slide.setDuration(240)
+        self.slide.setDuration(180)
         self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.stack=QStackedWidget();self.page_widgets={};self.scrolls={}
-        for key,cls in [('home',HomePage),('focus',FocusPage),('interaction',InteractionPage),('shortcuts',ShortcutsPage),('usage',UsagePage),('settings',SettingsPage)]:
+        for key,cls in [('home',HomePage),('focus',FocusPage),('interaction',InteractionPage),('shortcuts',ShortcutsPage),('usage',UsagePage),('settings',SettingsPage),('workbench',WorkbenchPage)]:
             page=cls(self);page.setObjectName('pageContent');area=QScrollArea();area.setWidgetResizable(True);area.setWidget(page);area.setFrameShape(QFrame.Shape.NoFrame)
             self.page_widgets[key]=page;self.scrolls[key]=area;self.stack.addWidget(area)
         body.addWidget(self.stack,1);outer.addLayout(body,1)
         self.status=label('正在连接桌宠…','muted');self.status.setMinimumHeight(24)
         corner = QHBoxLayout()
+        self.status.setContentsMargins(180, 0, 0, 0)
         corner.addWidget(self.status, 1)
         corner.addWidget(QSizeGrip(self))
         outer.addLayout(corner)
@@ -147,8 +188,11 @@ class HubWindow(QWidget):
     def update_sidebar(self):
         compact = self.width() < 830
         self.sidebar.setFixedWidth(54 if compact else 156)
+        self.brand.setVisible(not compact)
+        self.status.setContentsMargins(78 if compact else 180, 0, 0, 0)
         for key, text, _ in PAGES:
             button = self.nav_buttons[key]
+            button.setMinimumHeight(36 if self.height() < 590 else 48)
             button.setToolTip(text)
             button.setText('' if compact else text)
             if button.property('compact') != compact:
@@ -164,6 +208,7 @@ class HubWindow(QWidget):
         self.update_sidebar()
         super().resizeEvent(event)
         QTimer.singleShot(0, self, self.position_marker)
+        self.page_widgets['home'].scene.setVisible(event.size().height() >= 555)
         # The scroll child's old minimum width must not prevent responsive stacking.
         available=max(0,event.size().width()-214)
         for columns in self.findChildren(CardColumns):
@@ -194,8 +239,12 @@ class HubWindow(QWidget):
             return
         self.slide.stop()
         if animate:
-            self.slide.setStartValue(self.marker.geometry())
-            self.slide.setEndValue(target.geometry())
+            start, end = self.marker.geometry(), target.geometry()
+            # Long jumps must not highlight unrelated rows on the way.
+            if abs(start.y() - end.y()) > end.height() * 1.5:
+                start = end.adjusted(8, 2, -8, -2)
+            self.slide.setStartValue(start)
+            self.slide.setEndValue(end)
             self.slide.start()
         else:
             self.marker.setGeometry(target.geometry())
@@ -280,17 +329,12 @@ class HubWindow(QWidget):
         self.snapshot=snapshot;self.stack.setEnabled(True)
         for page in self.page_widgets.values():page.update_snapshot(snapshot)
         self._lock_pending()
-        if self.status.text()=='正在连接桌宠…':self.toast('小汐在这里，慢慢来。')
+        if self.status.text()=='正在连接桌宠…':self.toast('小汐已连接')
 
     def _lock_pending(self):
         for _,ref,_,_,_ in self.pending.values():
             widget=ref() if ref else None
             if widget is not None and isValid(widget):widget.setEnabled(False)
-
-    # Aliases useful for simple view adapters and older development harnesses.
-    update_snapshot=apply_snapshot
-    def show_result(self,request_id,ok,result=None,error=''):
-        self.apply_result({'id':request_id,'ok':ok,'result':result,'error':error})
 
     def toast(self,text,error=False):
         self.status.setText(('提示：' if error else '')+str(text));self.status.setStyleSheet('color:#ae5f76;' if error else '')
@@ -308,15 +352,6 @@ class HubWindow(QWidget):
         if editable!=self.last_editing:
             self.last_editing=editable
             if not self.preview:self.dispatch('window.editing',{'editing':editable})
-
-    @staticmethod
-    def timer_remaining(snapshot):
-        timer=snapshot.get('timer')
-        if not timer:return 0
-        if timer.get('paused'):return max(0,float(timer.get('remaining',0)))
-        if 'remaining_seconds' in timer:return max(0,float(timer['remaining_seconds']))
-        try:return max(0,(datetime.fromisoformat(timer['due'])-datetime.fromisoformat(snapshot.get('now') or datetime.now().isoformat())).total_seconds())
-        except (ValueError,KeyError,TypeError):return 0
 
     def edit_favorites(self):
         d=QDialog(self);d.setWindowTitle('编辑常用操作');d.resize(500,430);l=QVBoxLayout(d);l.addWidget(label('最多选择四项；拖动调整顺序，主页和收藏快捷键同步使用。','muted'))
@@ -340,12 +375,59 @@ class HubWindow(QWidget):
         buttons.accepted.connect(save);self.keep_dialog(d);d.open()
 
     def show_actions(self):
-        d=QDialog(self);d.setWindowTitle('全部已注册操作');d.resize(520,520);layout=QVBoxLayout(d)
-        layout.addWidget(label('包含插件扩展操作；不可用的操作会显示为灰色。','muted'))
-        scroll=QScrollArea();scroll.setWidgetResizable(True);content=QWidget();items=QVBoxLayout(content);scroll.setWidget(content);layout.addWidget(scroll)
-        for action in self.snapshot.get('actions',[]):
-            b=button(action['title'],'spark');b.setEnabled(action.get('enabled',True));b.clicked.connect(lambda checked=False,a=action['id'],w=b:self.dispatch('action.invoke',{'id':a},w));items.addWidget(b)
-        items.addStretch();self.keep_dialog(d);d.open()
+        dialog = QDialog(self)
+        dialog.setWindowTitle('查找操作')
+        dialog.resize(476, 490)
+        layout = QVBoxLayout(dialog)
+        search = QLineEdit()
+        search.setPlaceholderText('搜索操作或页面…')
+        search.setClearButtonEnabled(True)
+        layout.addWidget(search)
+        results = QListWidget()
+        layout.addWidget(results)
+        note = label('输入关键词筛选，按回车打开，Esc 退出。', 'muted')
+        layout.addWidget(note)
+        revision = self.snapshot.get('timer_revision', 0)
+        choices = [(title, key, True, True) for key, title, _ in PAGES]
+        choices.extend((a['title'], a['id'], False, a.get('enabled', True))
+                       for a in self.snapshot.get('actions', []))
+        def populate(text):
+            results.clear()
+            term = text.casefold().strip()
+            for title, key, page, enabled in choices:
+                if term not in title.casefold() and term not in key.casefold():
+                    continue
+                item = QListWidgetItem(('页面    ' if page else '操作    ') + title)
+                item.setData(Qt.ItemDataRole.UserRole, (key, page))
+                if not enabled:
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)
+                results.addItem(item)
+                if enabled and results.currentRow() == -1:
+                    results.setCurrentItem(item)
+            note.setText('输入关键词筛选，按回车打开，Esc 退出。' if results.count() else '没有匹配的操作')
+        def invoke(item):
+            if not dialog.isVisible() or not results.isEnabled() or not item or not item.flags() & Qt.ItemFlag.ItemIsEnabled:
+                return
+            key, page = item.data(Qt.ItemDataRole.UserRole)
+            if page:
+                dialog.accept()
+                self.select_page(key)
+            else:
+                payload = {'id':key}
+                if key in ('productivity.focus', 'productivity.stop'):
+                    payload['timer_revision'] = revision
+                self.dispatch('action.invoke', payload, results, lambda _:dialog.accept())
+        next_item = QShortcut(QKeySequence('Down'), search)
+        next_item.setContext(Qt.ShortcutContext.WidgetShortcut)
+        next_item.activated.connect(results.setFocus)
+        search.textChanged.connect(populate)
+        search.returnPressed.connect(lambda: invoke(results.currentItem()) if results.isEnabled() else None)
+        results.itemClicked.connect(invoke)
+        results.itemActivated.connect(invoke)
+        populate('')
+        self.keep_dialog(dialog)
+        dialog.open()
+        search.setFocus()
 
     def hideEvent(self,event):
         # Owned editors are top-level Qt windows: hide them too, but retain drafts.
@@ -413,4 +495,15 @@ class HubWindow(QWidget):
         for i in range(8,0,-1):
             p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(91,66,112,max(1,12-i)))
             p.drawRoundedRect(QRectF(8-i/2,8-i/2,self.width()-16+i,self.height()-16+i),24,24)
-        p.setPen(QColor('#393b52' if self.dark else '#e3dff3'));p.setBrush(QColor('#191b2a' if self.dark else '#f6f6fc'));p.drawRoundedRect(QRectF(8,8,self.width()-16,self.height()-16),22,22);p.end()
+        frame = QPainterPath()
+        frame.addRoundedRect(QRectF(8,8,self.width()-16,self.height()-16),22,22)
+        p.setClipPath(frame)
+        p.fillPath(frame,QColor('#16192a' if self.dark else '#f5f7fd'))
+        rail = self.sidebar.width() + 32
+        p.fillRect(8,8,rail-8,self.height()-16,QColor('#1e2235' if self.dark else '#ffffff'))
+        p.setPen(QColor('#353b52' if self.dark else '#e4e7f1'))
+        p.drawLine(rail,8,rail,self.height()-8)
+        p.setClipping(False)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(frame)
+        p.end()

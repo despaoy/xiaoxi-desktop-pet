@@ -3,7 +3,7 @@
 The Tk main process is the sole owner of SQLite, plugins, timer services and OS
 commands. A spawned Qt process receives JSON-compatible snapshots and sends
 allowlisted intents. No Qt/Tk event loops share a process. The child does not
-open the database, load plugins, or persist application preferences.
+open the database, load plugins, or write application data. The Qt theme preference uses QSettings.
 
 ## Messages
 
@@ -14,22 +14,36 @@ the window is minimized. Restoring a visible window requests fresh data immediat
 The host still runs timers and reminders. Editing-state acknowledgements do not
 force a snapshot.
 Host snapshot: `{event: "snapshot", snapshot: object}`.
-Host lifecycle: `{event: "show", page?}`, `{event: "hide"}`, `{event: "shutdown"}`.
+Host lifecycle: `{event: "show", page?, editor?}`, `{event: "hide"}`, `{event: "shutdown"}`.
 Child lifecycle: `{event: "ready"}`, `{event: "error", error: string}`.
 
 `HubWindow(send_command)` exposes `apply_snapshot`, `apply_result`, and
 `select_page`. Close hides the window and sends `window.close`, not app exit.
 Request IDs are deduplicated in the host (last 256). Requests are bounded to
-64 KiB. All domain operations execute on the Tk thread. A bounded background
+65,536 JSON characters. The Tk thread dispatches commands and collects worker results. A bounded background
 writer prevents a blocked child from hanging Tk. Startup timeout is 12 seconds;
 missing PySide6, process failure or IPC errors trigger an error dialog and a log entry.
 The next open request starts a fresh Qt process. Explicit exit stops the child before closing SQLite.
 
+## Desktop interaction preferences
+
+The settings snapshot includes a desktop object with snap, smooth, fullscreen and
+passthrough booleans (enabled by default). The settings.desktop request takes
+one key and an enabled boolean. Fullscreen suppression is temporary and never
+overwrites the explicit visibility choice. A tray recall overrides the active
+fullscreen session. The renderer snaps using the combined visible bounds of the built-in animations in logical work-area coordinates.
+
 ## Allowlist and payloads
 
 - `action.invoke`: `{id}` from the live shared registry, including plugin actions.
-- `timer.start`: `{minutes}` (1–240); `timer.pause`, `timer.resume`, `timer.stop`,
-  `timer.break`: `{}`. Pause/resume are idempotent intents; break is five minutes.
+- `timer.start` and `timer.break`: optional integer `minutes` (1–240 focus, 1–60 break). Each mode remembers its duration.
+- `timer.configure`: any subset of `focus`, `break`, `focus_presets`, `break_presets`. Each preset array contains four distinct valid durations.
+- `timer.adjust`: `{delta:5|-5}` changes only this round, preserving elapsed time. The total cannot exceed 240 minutes and remaining time must stay positive.
+- `timer.pause`, `timer.resume`, `timer.stop`: no domain fields. Timer requests include the last observed `timer_revision` to reject stale changes.
+- `presence.set`: `{key,value}`. `codex.enabled`, `codex.alerts`, `research.gpu`: `{enabled:bool}`.
+- `research.watch`, `custom.import`: `{path}`. `research.remote`: `{alias,path}`. `research.stop`: `{id}` (defaults to `log`). `custom.play`, `custom.delete`: `{id}`.
+- `rules.pool`: `{clip,enabled}`. `rules.bind`: `{event,clip}`. `rules.condition`: `{event,condition}`. `rules.check` and `rules.preview`: `{event}`. `rules.delay`: `{seconds:15|30|60|120}`.
+- `report.select`: `{period}` with string values '0' through '6' or 'week'.
 - `todo.save`: `{id?, title}`; `todo.toggle`: `{id, done: bool}`;
   `todo.delete`: `{id}`. Omit ID to create. Completion timestamps are retained.
 - `reminder.save`: `{id?, title, minutes, interval}` or `{id?,title,due,interval}`.
@@ -39,13 +53,13 @@ The next open request starts a fresh Qt process. Explicit exit stops the child b
 - `shortcut.save`: `{id?,name,target,kind}`; kind is `入口` or `场景`. A scene
   target is comma-separated names of existing entries, not executable code.
   `shortcut.delete`, `shortcut.launch`: `{id}`.
-- `usage.range`: `{days:1|7|30}`; `usage.enabled`: `{enabled:bool}`;
+- `usage.range`: `{days:1|7|30}`; `usage.scope`: `{scope:all|screen}`; `usage.enabled`: `{enabled:bool}`;
   `usage.category`: `{id,category}` (built-in category code or label only);
   `usage.limit`: `{id,minutes}`; `usage.break`: `{minutes}` (0–1440, zero off).
 - `settings.focused`, `settings.dnd`, `settings.speech`,
   `settings.favorite_hotkeys`, `settings.startup`: `{enabled:bool}`.
 - `settings.behavior`: `{key,enabled:bool}`; key is actions or responses.
-- `settings.frequency`: low, normal or high.
+- `settings.frequency`: `{value}` (low, normal or high).
 - `settings.drag_mode`: {mode}, one of free, shift or locked. The host applies the saved mode on renderer readiness.
 - `settings.visible`: `{visible:bool}`; `settings.scale`: `{scale}` (0.5–1.25,
   WebP renderer only); `settings.favorites`: `{ids}` (up to four unique registered IDs);
@@ -63,9 +77,9 @@ pending/error states. Tests must mock OS actions, never lock or alter the test O
 
 ## Snapshot
 
-Top-level: version, now, timer, timer_revision, focused, dnd, todos, reminders,
+Top-level: version, now, timer, timer_revision, timer_options, focused, dnd, todos, reminders,
 shortcuts, actions, favorites, usage, settings, plugins, history, summary,
-language. Existing timer/reminder/todo record formats are preserved.
+language, presence, custom, rules, codex, research, report, workbench_errors. Existing timer/reminder/todo record formats are preserved.
 
 Actions have id/title/category/enabled. Usage has days/enabled/total/daily,
 records `{id,display,category,seconds,limit}`, categories `{name,seconds}`,

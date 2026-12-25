@@ -28,10 +28,10 @@ def demo_snapshot():
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--screenshots',type=Path);parser.add_argument('--page',default='home');args=parser.parse_args()
     from PySide6.QtWidgets import QApplication
-    from PySide6.QtCore import QTimer,QCoreApplication,QEvent
+    from PySide6.QtCore import QCoreApplication,QEvent
     from PySide6.QtGui import QFont
     from .window import HubWindow,PAGES
-    app=QApplication([]);app.setFont(QFont('Noto Sans CJK SC',10));window=HubWindow(lambda request:None,preview=True)
+    app=QApplication([]);app.setFont(QFont('Noto Sans CJK SC',10));window=HubWindow(lambda _:None,preview=True)
     window.setFont(QFont('Noto Sans CJK SC',10));window.resize(1120,790);window.apply_snapshot(demo_snapshot());window.show();window.select_page(args.page)
     window.toast('界面预览 · 示例数据 · 未连接真实桌宠，按钮不会执行操作')
     if args.screenshots:

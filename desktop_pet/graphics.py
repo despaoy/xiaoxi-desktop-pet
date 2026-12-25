@@ -50,25 +50,3 @@ def rounded_rect(canvas, x1, y1, x2, y2, radius, fill, tags=()):
         canvas.create_arc(*box, start=start, extent=90, fill=fill, outline=fill, tags=tags)
     canvas.create_rectangle(x1+radius, y1, x2-radius, y2, fill=fill, outline=fill, tags=tags)
     return canvas.create_rectangle(x1, y1+radius, x2, y2-radius, fill=fill, outline=fill, tags=tags)
-
-
-def donut(canvas, cx, cy, radius, width, segments, background):
-    if Image is None:
-        return False
-    density = getattr(canvas, 'density', 1)
-    scale, diameter = 4, round((radius * 2 + 4) * density)
-    image = Image.new('RGBA', (diameter * scale, diameter * scale))
-    draw = ImageDraw.Draw(image)
-    edge = 2 * density
-    box = (edge * scale, edge * scale, (diameter - edge) * scale, (diameter - edge) * scale)
-    angle = -90
-    for fraction, color in segments:
-        end = angle + fraction * 360
-        if fraction > 0:
-            draw.pieslice(box, angle + 1, max(angle + 1, end - 1), fill=color)
-        angle = end
-    inset = (width + 2) * density * scale
-    draw.ellipse((inset, inset, diameter * scale - inset, diameter * scale - inset), fill=background)
-    canvas_image(canvas, cx - radius - 2, cy - radius - 2,
-                 image.resize((diameter, diameter), Image.Resampling.LANCZOS))
-    return True

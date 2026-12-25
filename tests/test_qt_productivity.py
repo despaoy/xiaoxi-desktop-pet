@@ -4,7 +4,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import unittest
 try:
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication, QLineEdit, QListWidget, QCheckBox
+    from PySide6.QtWidgets import QApplication, QLineEdit, QListWidget
     from desktop_pet.qt_hub.productivity import FocusPage, ShortcutsPage
 except ModuleNotFoundError as exc:
     if exc.name and exc.name.startswith(("PySide6", "shiboken6")):

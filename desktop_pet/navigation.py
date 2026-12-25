@@ -6,12 +6,23 @@ from desktop_pet.action_usage import record_usage
 from desktop_pet.ui import safe
 from desktop_pet.menu import ContextMenu
 
+def apply_dnd(app, enabled):
+    app.notifications.set_dnd(enabled)
+    if enabled and app.bubble:
+        app.bubble.destroy()
+        app.bubble = None
+        if app.renderer and app.renderer.ready:
+            app.renderer.state(notificationBusy=False, speechMs=0)
+
+
 class Navigation:
+    click_job = None
+    second_press = False
+
     def init_navigation(self):
         self.registry.on_invoked = lambda key: record_usage(self.store, key)
         self.qt_hub_host = None
         self.qt_hub_editing = False
-        self.click_job = None
         self.pet_hidden = False
         self.registry.add(Action('settings.dnd', 'settings',
             lambda: '关闭免打扰' if self.store.get('dnd', False) else '开启免打扰', self.toggle_dnd))
@@ -41,31 +52,57 @@ class Navigation:
             ['companion.idle', 'productivity.focus', 'shortcuts.mute', 'usage.today'])
         return [k for k in keys if k in self.registry.items][:4]
 
+    def pet_press(self):
+        # A second press can turn into a drag. Don't open the hub mid-gesture.
+        second = self.click_job is not None
+        self.cancel_pet_click()
+        self.second_press = second
+
+    def pet_shortcut(self, name):
+        from desktop_pet.hub_backend import HubBackend
+        self.cancel_pet_click()
+        self.leave()
+        self.close_context_popup()
+        if name == 'workbench':
+            self.show_hub('workbench')
+        elif name == 'nod':
+            self.invoke_action('companion.nod')
+        elif name in ('grow', 'shrink'):
+            step = .05 if name == 'grow' else -.05
+            scale = min(1.25, max(.5, round(self.renderer_scale + step, 2)))
+            if scale != self.renderer_scale:
+                safe(self.root, lambda: HubBackend(self).execute('settings.scale', {'scale': scale}))
+
     def pet_click(self):
         if getattr(self, 'context_popup', None) is not None:
             self.close_context_popup()
             return
-        if self.click_job:
-            self.root.after_cancel(self.click_job)
-            self.click_job = None
-            key = self.store.get('navigation.double_click', 'companion.idle')
-            if key in self.registry.items:
-                self.invoke_action(key)
-            else:
-                self.show_hub()
+        if self.click_job or self.second_press:
+            self.cancel_pet_click()
+            key = self.store.get('navigation.double_click', 'companion.wave')
+            self.invoke_action(key)
         else:
-            self.click_job = self.root.after(320, self.single_pet_click)
+            self.click_job = self.root.after(280, self.single_pet_click)
 
     def single_pet_click(self):
         self.click_job = None
-        self.show_hub()
+        host = self.qt_hub_host
+        if host and not host.closed and host.visible and not host.minimized:
+            self.close_hub()
+        elif host and not host.closed:
+            host.show()
+        else:
+            self.show_hub()
 
     def cancel_pet_click(self):
+        self.second_press = False
         if self.click_job:
             self.root.after_cancel(self.click_job)
             self.click_job = None
 
     def show_hub(self, category=None, *, editor=None):
+        self.cancel_pet_click()
+        self.close_context_popup()
         self.leave()
         host = self.qt_hub_host
         try:
@@ -103,11 +140,14 @@ class Navigation:
     def show_usage_dashboard(self):
         return self.show_hub('usage')
 
-    def set_pet_hidden(self, hidden, show_hub=False):
+    def set_pet_hidden(self, hidden):
+        if not hidden and getattr(self, 'pet_occluded', False):
+            self.reveal_after_fullscreen()
         self.pet_hidden = bool(hidden)
         self.leave()
         if self.pet_hidden:
             self.cancel_pet_click()
+            self.close_context_popup()
             if self.renderer:
                 self.renderer.pending_clip = None
         elif getattr(self, 'background', False):
@@ -118,16 +158,18 @@ class Navigation:
                 self.start_renderer()
         if self.renderer:
             self.renderer.state(visible=not self.pet_hidden)
-        if show_hub:
-            # Keep a visible recovery entrance even when the global hotkey is occupied.
-            self.show_hub()
 
     def toggle_pet_visibility(self):
-        self.set_pet_hidden(not self.pet_hidden, show_hub=True)
+        self.set_pet_hidden(not (self.pet_hidden or getattr(self, 'pet_occluded', False)))
+
+    def recall_pet(self):
+        self.cancel_pet_click()
+        self.close_context_popup()
+        self.set_pet_hidden(False)
+        if self.renderer:
+            self.renderer.state(recall=True)
 
     def close_hub(self):
         host = getattr(self, 'qt_hub_host', None)
         if host is not None and not host.closed:
             host.hide()
-        if self.pet_hidden and not (self.hotkey and self.hotkey.registered):
-            self.set_pet_hidden(False)

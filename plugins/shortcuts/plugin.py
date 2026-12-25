@@ -7,10 +7,10 @@ from desktop_pet.shortcut_links import scene_ids
 class Plugin:
     def __init__(self, ctx):
         self.ctx = ctx
-        self.ctx.add_action('静音 / 恢复', lambda: platform_win.system_action('mute'), action_id='shortcuts.mute')
-        self.ctx.add_action('音量 ＋', lambda: platform_win.system_action('volume_up'), action_id='shortcuts.volume_up')
-        self.ctx.add_action('音量 −', lambda: platform_win.system_action('volume_down'), action_id='shortcuts.volume_down')
-        self.ctx.add_action('锁定电脑', lambda: platform_win.system_action('lock'), action_id='shortcuts.lock')
+        for key, title in [('mute', '静音 / 恢复'), ('volume_up', '音量 ＋'),
+                           ('volume_down', '音量 −'), ('lock', '锁定电脑')]:
+            ctx.add_action(title, lambda k=key: platform_win.system_action(k),
+                           action_id='shortcuts.' + key)
         self.sync_actions()
 
     def sync_actions(self):

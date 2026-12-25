@@ -2,7 +2,6 @@ from datetime import datetime, timedelta
 import logging
 import re
 import uuid
-from tkinter import simpledialog, messagebox
 from desktop_pet.services import TimerService
 from desktop_pet.reminders import clock_due, next_due, reminder_time
 
@@ -68,44 +67,37 @@ class Plugin:
     def focus_label(self):
         timer = self.ctx.get('timer')
         if not timer:
-            return '开始 25 分钟专注'
+            return f"开始 {self.timer.options['focus']} 分钟专注"
         return ('继续' if timer.get('paused') else '暂停') + timer['kind']
 
     def focus_action(self):
         if not self.ctx.get('timer'):
-            return self.start_focus(25)
+            return self.start_focus(self.timer.options['focus'])
         return self.toggle_pause()
 
     def toggle_pause(self):
         self.timer.toggle_pause()
 
-    def start_dialog(self):
-        minutes = simpledialog.askinteger('专注计时', '专注多少分钟？', initialvalue=25, minvalue=1, maxvalue=240, parent=self.ctx.parent)
-        if minutes:
-            try:
-                self.start_focus(minutes)
-                registry = getattr(self.ctx.app, 'registry', None)
-                if registry is not None:
-                    registry.note_invoked('productivity.focus')
-            except ValueError as exc:
-                messagebox.showinfo('专注计时', str(exc), parent=self.ctx.parent)
-
     def stop_focus(self):
         self.timer.stop()
 
-    def start_break(self, expected_revision=None):
-        self.timer.start(5, kind='休息', expected_revision=expected_revision)
+    def start_break(self, expected_revision=None, *, minutes=None):
+        if minutes is None:
+            minutes = self.timer.options['break']
+        self.timer.start(minutes, kind='休息', expected_revision=expected_revision)
 
     def tick(self, now):
         completed = self.timer.complete_due(now)
         if completed:
             timer, revision = completed
             if timer['kind'] == '专注':
-                self.ctx.notify('专注计时结束', '做得不错，休息五分钟吧。计时完成不代表期间一直在电脑前。',
-                                [('休息 5 分钟', lambda r=revision: self.start_break(r))])
+                rest = self.timer.options['break']
+                self.ctx.notify('专注计时结束', f'做得不错，休息 {rest} 分钟吧。计时完成不代表期间一直在电脑前。',
+                                [(f'休息 {rest} 分钟', lambda r=revision: self.start_break(r))])
             else:
+                focus = self.timer.options['focus']
                 self.ctx.notify('休息结束', '准备好开始下一轮了吗？',
-                                [('再专注 25 分钟', lambda r=revision: self.start_focus(25, r))])
+                                [(f'再专注 {focus} 分钟', lambda r=revision: self.start_focus(self.timer.options['focus'], r))])
         rows = self.ctx.get('reminders', [])
         ready = []
         invalid = 0
@@ -150,9 +142,10 @@ class Plugin:
             timer = self.ctx.get('timer')
             if not timer:
                 return '未完成：当前没有计时。'
-            if timer.get('paused',False) != text.startswith('暂停'):
+            pause = text.startswith('暂停')
+            if timer.get('paused', False) != pause:
                 self.toggle_pause()
-            return '计时已暂停。' if text.startswith('暂停') else '计时已继续。'
+            return '计时已暂停。' if pause else '计时已继续。'
         if text in ('结束计时', '结束专注'):
             self.stop_focus()
             return '已结束计时。'

@@ -2,12 +2,15 @@
 import math
 
 SHORTCUT_LABELS = {
-    'companion.idle': '显示桌宠', 'productivity.reminder': '添加提醒',
+    'companion.idle': '回到待机', 'companion.wave': '挥手问好',
+    'companion.nod': '轻轻点头', 'companion.think': '想一想', 'productivity.reminder': '添加提醒',
     'productivity.todo': '添加待办', 'shortcuts.mute': '静音切换',
     'shortcuts.volume_up': '音量增加', 'shortcuts.volume_down': '音量降低',
     'usage.today': '今日排行', 'settings.history': '通知记录',
 }
 SHORTCUT_ICONS = {
+    'companion.idle': 'moon', 'companion.nod': 'nod',
+    'companion.wave': 'wave', 'companion.think': 'think',
     'productivity.focus': 'clock', 'productivity.reminder': 'bell',
     'productivity.todo': 'check', 'shortcuts.mute': 'speaker',
     'shortcuts.volume_up': 'speaker', 'shortcuts.volume_down': 'speaker',
@@ -41,11 +44,11 @@ def display_scale(pixels_per_inch):
 
 
 def layout_width(measure, quick_labels, category_labels, scale, screen_width):
-    # Three equal cells: icon+gap+horizontal padding=34 logical px, outer
-    # insets/gaps=40px. This was absent from the old category-only calculation.
+    # Three equal cells: icon+gap+horizontal padding=28 logical px, outer
+    # insets/gaps=34px. This was absent from the old category-only calculation.
     quick = max((measure(label) for label in quick_labels), default=0)
     category = max((measure(label) for label in category_labels), default=0)
-    wanted = max(280 * scale, 3 * (quick + 34 * scale) + 40 * scale,
+    wanted = max(260 * scale, 3 * (quick + 28 * scale) + 34 * scale,
                  category + 76 * scale)
     return min(math.ceil(wanted), max(120, int(screen_width) - 16))
 

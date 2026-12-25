@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import test_core
-from desktop_pet.actions import ActionRegistry, Action
+from desktop_pet.actions import ActionRegistry
 from desktop_pet.hub_backend import HubBackend
 from desktop_pet.plugin_api import PluginContext
 from desktop_pet.qt_hub_host import QtHubHost
@@ -178,11 +178,34 @@ class BackendTests(unittest.TestCase):
                 self.backend.execute(command, {'path': None, 'color': '#123ABC'})
         self.assertEqual(self.store.get('skin_path'), 'existing.png')
 
-    def test_drag_preferences_persist_and_reject_unknown_modes(self):
+    def _prepare_desktop_settings(self):
         self.app.plugins.records = []
         self.app.pet_hidden = False
         self.app.favorite_ids = lambda: []
         self.app.renderer = SimpleNamespace(ready=True, state=Mock())
+
+    def test_desktop_options_are_allowlisted_and_forward_only_renderer_changes(self):
+        self._prepare_desktop_settings()
+        keys = ('snap', 'fullscreen', 'smooth', 'passthrough')
+        expected = dict.fromkeys(keys, True)
+        self.assertEqual(self.backend.snapshot()['settings']['desktop'], expected)
+        for key in keys:
+            self.app.renderer.state.reset_mock()
+            self.backend.execute('settings.desktop', {'key': key, 'enabled': False})
+            expected[key] = False
+            self.assertEqual(self.backend.snapshot()['settings']['desktop'], expected)
+            if key == 'fullscreen':
+                self.app.renderer.state.assert_not_called()
+            else:
+                self.app.renderer.state.assert_called_once_with(**{key: False})
+        for key, enabled in [('drag_mode', True), ('snap', 1), ([], True)]:
+            with self.assertRaises(ValueError):
+                self.backend.execute('settings.desktop', {'key': key, 'enabled': enabled})
+        self.assertIsNone(self.store.get('pet.drag_mode'))
+        self.assertFalse(self.store.get('pet.snap'))
+
+    def test_drag_preferences_persist_and_reject_unknown_modes(self):
+        self._prepare_desktop_settings()
         for mode in ('shift', 'locked', 'free'):
             self.backend.execute('settings.drag_mode', {'mode': mode})
             self.assertEqual(self.backend.snapshot()['settings']['drag_mode'], mode)
@@ -197,24 +220,22 @@ class BackendTests(unittest.TestCase):
                 self.backend.execute(command, payload)
         self.assertIsNone(self.store.get('x'))
 
-    def test_resizing_in_left_display_keeps_the_feet_anchored(self):
+    def _prepare_resize(self, x, y):
         self.app.renderer_mode = True
         self.app.renderer_scale = .8
         self.app.pet_width, self.app.pet_height = 180, 250
-        self.app.pet_x, self.app.pet_y = -700, -50
-        self.app.renderer_size = lambda: (200, 300)
-        self.app.pet = Mock()
+        self.app.pet_x, self.app.pet_y = x, y
+        self.app.renderer_size = lambda scale: (200, 300)
+
+    def test_resizing_in_left_display_keeps_the_feet_anchored(self):
+        self._prepare_resize(-700, -50)
         self.app.renderer = Mock()
         self.backend.execute('settings.scale', {'scale': 1.0})
-        self.assertEqual(self.store.get('pet_position'), [-710, -100])
-        self.app.renderer.resize.assert_called_once_with((200, 300), (-710, -100))
+        self.assertEqual(self.store.get('pet_position'), [-710, -97])
+        self.app.renderer.resize.assert_called_once_with((200, 300), (-710, -97))
 
     def test_failed_scale_save_preserves_memory(self):
-        self.app.renderer_mode = True
-        self.app.renderer_scale = .8
-        self.app.pet_width, self.app.pet_height = 180, 250
-        self.app.pet_x, self.app.pet_y = 100, 100
-        self.app.renderer_size = lambda: (200, 300)
+        self._prepare_resize(100, 100)
         self.app.root = SimpleNamespace(winfo_screenwidth=lambda: 1920, winfo_screenheight=lambda: 1080)
         with patch.object(self.store, 'write_batch', side_effect=OSError('disk full')):
             with self.assertRaises(OSError):
@@ -223,7 +244,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual((self.app.pet_width, self.app.pet_height), (180, 250))
 
     def test_system_errors_propagate_without_touching_os(self):
-        self.app.registry.add(Action('shortcuts.lock', 'shortcuts', '锁定', Mock()))
+        test_core.load('shortcuts').Plugin(PluginContext(self.app, 'shortcuts'))
         with patch('desktop_pet.platform_win.system_action', side_effect=OSError('unsupported')) as action:
             with self.assertRaises(OSError):
                 self.backend.execute('action.invoke', {'id': 'shortcuts.lock'})

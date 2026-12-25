@@ -2,27 +2,20 @@
 import json
 from pathlib import Path
 import traceback
-import importlib.util
+from importlib import import_module
+from desktop_pet.plugin_api import load_plugin_class, plugin_entry
 
 
 BUILTIN_PLUGINS = frozenset({'companion', 'productivity', 'shortcuts', 'usage'})
 
 
 def plugin_manifests(root):
-    from desktop_pet.plugin_api import API_VERSION
     manifests = {}
     for manifest in sorted((root / 'plugins').glob('*/plugin.json')):
         info = json.loads(manifest.read_text(encoding='utf-8'))
-        key = info['id']
-        if not isinstance(key, str) or not key.strip() or key in manifests:
-            raise ValueError(f'Invalid or duplicate plugin id: {key}')
-        if info.get('api_version') != API_VERSION:
-            raise ValueError(f'Incompatible plugin API: {key}')
-        source = (manifest.parent / info.get('entry', 'plugin.py')).resolve()
-        if not source.is_relative_to(manifest.parent.resolve()):
-            raise ValueError('Plugin entry outside its directory')
-        if not source.is_file():
-            raise FileNotFoundError(source)
+        key, source = plugin_entry(manifest, info)
+        if key in manifests:
+            raise ValueError(f'duplicate plugin id: {key}')
         manifests[key] = source
     missing = BUILTIN_PLUGINS.difference(manifests)
     if missing:
@@ -36,7 +29,11 @@ def check_assets(root):
     from desktop_pet.services.motion import CLIPS
     assets = root / 'assets'
     Dialogue(assets / 'language/zh-CN.json')
-    for name in ('app-icon.ico', 'app-icon.png', 'menu-avatar.png', 'menu-portrait-lavender.png'):
+    from xml.etree import ElementTree
+    for name in ('check.svg', 'expand.svg'):
+        if ElementTree.parse(assets / 'ui' / name).getroot().tag != '{http://www.w3.org/2000/svg}svg':
+            raise ValueError(f'Invalid vector icon: {name}')
+    for name in ('app-icon.ico', 'app-icon.png', 'menu-portrait-lavender.png'):
         with Image.open(assets / 'ui' / name) as image:
             image.load()
     character = assets / 'character'
@@ -66,18 +63,16 @@ def check_assets(root):
 
 def check_runtime(destination):
     try:
-        from PIL import Image, ImageTk
-        import pystray
-        from PySide6 import QtCore, QtGui, QtWidgets, QtNetwork, QtWebChannel
-        from PySide6 import QtWebEngineCore, QtWebEngineWidgets
+        from PySide6 import QtCore
+        # Preflight loads native libraries now, before replacing an existing install.
+        for name in ('PIL.ImageTk', 'pystray', 'PySide6.QtGui', 'PySide6.QtWidgets',
+                     'PySide6.QtNetwork', 'PySide6.QtWebChannel', 'PySide6.QtWebEngineCore',
+                     'PySide6.QtWebEngineWidgets', 'desktop_pet.qt_hub.window'):
+            import_module(name)
         root = Path(__file__).resolve().parent.parent
         checked_plugins = []
         for key, source in plugin_manifests(root).items():
-            spec = importlib.util.spec_from_file_location('preflight_' + key, source)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            if not callable(getattr(module, 'Plugin', None)):
-                raise ValueError(f'Missing plugin class: {key}')
+            load_plugin_class(key, source)
             checked_plugins.append(key)
         animations = check_assets(root)
         result = {'ok': True, 'qt': QtCore.__version__, 'appearance': 'idle-clean.webp', 'plugins': checked_plugins,

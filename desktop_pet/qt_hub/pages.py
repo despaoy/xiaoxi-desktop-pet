@@ -1,32 +1,12 @@
 """Snapshot-only hub pages. Mutations always go through the host command bridge."""
-from datetime import datetime
+from datetime import date
 from PySide6.QtCore import Qt, QSignalBlocker, QTimer
-from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
-    QCheckBox,QComboBox,QSlider,QSpinBox,QLineEdit,QPlainTextEdit,QDialog,
-    QDialogButtonBox,QListWidget,QListWidgetItem,QAbstractItemView,QMessageBox,
-    QProgressBar,QFrame,QInputDialog)
-from .common import Card,Scene,icon,label,button,row,clear_layout,duration,CardColumns
-
-
-def set_checked(control,value):
-    with QSignalBlocker(control):control.setChecked(bool(value))
-
-
-def simple_choice(owner,title,current,choices,command,payload_key,extra=None,editable=False):
-    dialog=QDialog(owner);dialog.setWindowTitle(title);dialog.setMinimumWidth(380)
-    layout=QVBoxLayout(dialog);layout.addWidget(label(title,'cardTitle'))
-    choice=QComboBox();choice.setEditable(editable)
-    for text,value in choices:choice.addItem(text,value)
-    ix=choice.findData(current)
-    if ix>=0:choice.setCurrentIndex(ix)
-    elif editable:choice.setCurrentText(str(current or ''))
-    layout.addWidget(choice);actions=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
-    layout.addWidget(actions);actions.rejected.connect(dialog.reject)
-    def save():
-        value=choice.currentText() if editable else choice.currentData()
-        owner.dispatch(command,{**(extra or {}),payload_key:value},actions.button(QDialogButtonBox.StandardButton.Save),lambda result:dialog.accept())
-    actions.accepted.connect(save);dialog.open();owner.keep_dialog(dialog)
-    return dialog
+from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QGridLayout,
+    QCheckBox,QComboBox,QSlider,QSpinBox,QLineEdit,QDialog,
+    QDialogButtonBox,QMessageBox,
+    QProgressBar,QInputDialog)
+from .timer_card import TimerCard
+from .common import Card, CardColumns, Scene, button, clear_layout, duration, label, row, set_checked
 
 
 class HomePage(QWidget):
@@ -34,17 +14,10 @@ class HomePage(QWidget):
         super().__init__();self.owner=owner;self.signature=None
         outer=QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);outer.setSpacing(16)
         self.scene = Scene('home')
-        self.scene.setMaximumHeight(260)
+        self.scene.setMinimumHeight(148)
+        self.scene.setMaximumHeight(246)
         outer.addWidget(self.scene, 1)
-        timer_card = Card('专注计时')
-        self.timer_icons = {name: icon(name, '#ffffff') for name in ('play', 'pause')}
-        self.timer = label('25:00', 'timer')
-        timer_card.layout.addWidget(self.timer)
-        self.focus = button('开始专注', 'play', True)
-        self.focus.clicked.connect(self.control_timer)
-        details = button('更多计时', 'clock')
-        details.clicked.connect(lambda: owner.select_page('focus'))
-        timer_card.layout.addWidget(row(self.focus, details))
+        self.countdown = timer_card = TimerCard(owner)
         tasks = Card()
         manage = button('管理', 'edit')
         manage.setFixedWidth(88)
@@ -56,7 +29,19 @@ class HomePage(QWidget):
         tasks.layout.addStretch()
         self.next_reminder = label('', 'muted')
         tasks.layout.addWidget(self.next_reminder)
-        outer.addWidget(CardColumns(timer_card, tasks, breakpoint=665))
+        report = button('今日报告', 'chart')
+        def open_report():
+            owner.select_page('workbench')
+            owner.page_widgets['workbench'].select(5)
+            owner.dispatch('report.select', {'period':'0'}, report)
+        report.clicked.connect(open_report)
+        add_task = button('添加待办', 'plus')
+        def add():
+            owner.select_page('focus')
+            owner.page_widgets['focus'].quick_todo.setFocus()
+        add_task.clicked.connect(add)
+        tasks.layout.addWidget(row(add_task, report))
+        outer.addWidget(CardColumns(timer_card, tasks, breakpoint=715))
         self.fav_card = Card()
         self.favorites = QGridLayout()
         edit = button('编辑', 'edit')
@@ -68,14 +53,6 @@ class HomePage(QWidget):
         command=Card();self.input=QLineEdit();self.input.setPlaceholderText('例如：10分钟后提醒我喝水 / 添加待办 读书')
         self.input.setMaxLength(1000);self.send=button('执行','play',True);self.send.clicked.connect(self.run_command);self.input.returnPressed.connect(self.run_command)
         command.layout.addWidget(row(self.input,self.send));self.input.setToolTip('本地规则解析，不上传输入内容。');outer.addWidget(command)
-    def control_timer(self):
-        timer = self.owner.snapshot.get('timer')
-        if not timer:
-            self.owner.dispatch('timer.start', {'minutes': 25}, self.focus)
-        else:
-            action = 'timer.resume' if timer.get('paused') else 'timer.pause'
-            self.owner.dispatch(action, {}, self.focus)
-
     def run_command(self):
         text=self.input.text().strip()
         if not text:return
@@ -83,18 +60,13 @@ class HomePage(QWidget):
             if self.input.text().strip()==text:self.input.clear()
         self.owner.dispatch('command.run',{'text':text},self.send,done)
     def update_snapshot(self,s):
-        timer = s.get('timer')
+        self.countdown.update_snapshot(s)
         todos = s.get('todos', [])
         pending = [item for item in todos if not item.get('done')]
-        self.scene.caption.setText(f'还有 {len(pending)} 件待办，慢慢来。' if pending else '今天，想先做什么？')
-        if timer:
-            self.timer.setText(duration(self.owner.timer_remaining(s)))
-            self.focus.setText(('继续' if timer.get('paused') else '暂停') + timer.get('kind', '计时'))
-        else:
-            self.timer.setText('25:00')
-            self.focus.setText('开始专注')
-        self.focus.setIcon(self.timer_icons['pause' if timer and not timer.get('paused') else 'play'])
-        self.focus.setAccessibleName(self.focus.text())
+        today = date.today()
+        self.scene.kicker.setText(f"{today.month} 月 {today.day} 日    ·    星期{'一二三四五六日'[today.weekday()]}")
+        minutes = s.get('summary', {}).get('focus_minutes', 0)
+        self.scene.caption.setText(f'今日专注 {minutes:g} 分钟    ·    {len(pending)} 件待办')
         visible = (pending + [item for item in todos if item.get('done')])[:3]
         signature = repr(visible)
         if signature != self.task_signature:
@@ -111,8 +83,9 @@ class HomePage(QWidget):
                 font.setStrikeOut(bool(item.get('done')))
                 check.setFont(font)
                 check.setChecked(bool(item.get('done')))
-                check.setEnabled(bool(item.get('id')))
-                check.clicked.connect(lambda done, key=item.get('id'), box=check: self.toggle_task(key, done, box))
+                task_id = item.get('id')
+                check.setEnabled(bool(task_id))
+                check.clicked.connect(lambda done, key=task_id, box=check: self.toggle_task(key, done, box))
                 self.task_rows.addWidget(check)
         reminders=[x for x in s.get('reminders',[]) if not x.get('done') and not x.get('paused')]
         reminders.sort(key=lambda x:str(x.get('due','')))
@@ -142,12 +115,18 @@ class HomePage(QWidget):
 
 class InteractionPage(QWidget):
     def __init__(self,owner):
-        super().__init__();self.owner=owner;self.sig=None;self.snapshot={}
+        super().__init__();self.owner=owner;self.sig=None
         l=QVBoxLayout(self);l.setContentsMargins(0,0,0,0);l.setSpacing(15)
         h=QVBoxLayout();self.scene=Scene('interaction','嗨，今天也一起加油呀。');self.scene.setMinimumHeight(280);h.addWidget(self.scene)
-        side=QWidget();sl=QVBoxLayout(side);sl.setContentsMargins(0,0,0,0);sl.addWidget(label('动作与互动','heading'))
-        self.actions=QGridLayout();sl.addLayout(self.actions);sl.addStretch();h.addWidget(side,6);l.addLayout(h)
-        sl.addWidget(label('点击播放一次，结束后自动回到待机','muted'))
+        side=Card('播放动作');sl=side.layout
+        self.actions=QGridLayout();sl.addLayout(self.actions);h.setSpacing(16);h.addWidget(side);l.addLayout(h)
+        library = button('管理动作库', 'grid')
+        library.setFixedWidth(142)
+        def open_library():
+            owner.select_page('workbench')
+            owner.page_widgets['workbench'].select(1)
+        library.clicked.connect(open_library)
+        sl.addWidget(row(label('播放结束后自动回到待机', 'muted'), library))
         l.addStretch()
     def update_snapshot(self,s):
         actions=[a for a in s.get('actions',[]) if a.get('category')=='companion']
@@ -161,8 +140,7 @@ class UsagePage(QWidget):
     def __init__(self,owner):
         super().__init__();self.owner=owner;self.sig=None;self.snapshot={}
         l=QVBoxLayout(self);l.setContentsMargins(0,0,0,0);l.setSpacing(15)
-        l.addWidget(label('慢慢来，看看时间去了哪里。','heading'))
-        scene=Scene('focus','忙碌之外，也留一点时间给自己。',compact=True);scene.setFixedHeight(86);l.addWidget(scene)
+        l.addWidget(label('时间回顾', 'heading'))
         self.range=QComboBox();self.range.addItem('今天',1);self.range.addItem('近 7 天',7);self.range.addItem('近 30 天',30)
         self.range.activated.connect(lambda index:owner.dispatch('usage.range',{'days':self.range.itemData(index)},self.range))
         self.scope=QComboBox();self.scope.addItem('全部记录','all');self.scope.addItem('屏幕上的应用','screen')
@@ -209,9 +187,25 @@ class UsagePage(QWidget):
             limit=button('限时','clock');limit.clicked.connect(lambda checked=False,rec=a:self.change_limit(rec));r.addWidget(limit);self.app_rows.addWidget(item)
         if not u.get('records'):self.app_rows.addWidget(label('暂无应用记录。','muted'))
         for c in u.get('categories',[]):self.category_rows.addWidget(row(label(c.get('name','其他')),label(duration(c.get('seconds',0)))))
-    def change_category(self,a):
-        choices=[(x['label'],x['label']) for x in self.snapshot.get('usage',{}).get('category_choices',[])]
-        simple_choice(self.owner,'应用分类',a.get('category'),choices,'usage.category','category',{'id':a['id']},False)
+    def change_category(self, app):
+        dialog = QDialog(self.owner)
+        dialog.setWindowTitle('应用分类')
+        dialog.setMinimumWidth(380)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label('应用分类', 'cardTitle'))
+        choice = QComboBox()
+        choice.addItems([x['label'] for x in self.snapshot.get('usage', {}).get('category_choices', [])])
+        choice.setCurrentText(app.get('category') or '')
+        layout.addWidget(choice)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        layout.addWidget(buttons)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(lambda: self.owner.dispatch(
+            'usage.category', {'id': app['id'], 'category': choice.currentText()},
+            buttons.button(QDialogButtonBox.StandardButton.Save), lambda _: dialog.accept()))
+        self.owner.keep_dialog(dialog)
+        dialog.open()
+
     def change_limit(self,a):
         value,ok=QInputDialog.getInt(self,'每日限时','分钟（0 为关闭；只提醒，不结束进程）',int(a.get('limit',0) or 0),0,1440)
         if ok:self.owner.dispatch('usage.limit',{'id':a['id'],'minutes':value})
@@ -219,13 +213,13 @@ class UsagePage(QWidget):
 
 class SettingsPage(QWidget):
     def __init__(self,owner):
-        super().__init__();self.owner=owner;self.snapshot={};self.plugin_sig=None
+        super().__init__();self.owner=owner;self.plugin_sig=None
         l=QVBoxLayout(self);l.setContentsMargins(0,0,0,0);l.setSpacing(15)
-        l.addWidget(label('让小汐按你的习惯陪伴。','heading'))
-        scene=Scene('home','你喜欢的陪伴方式，我会记住。',compact=True);scene.setFixedHeight(86);l.addWidget(scene)
+        l.addWidget(label('设置', 'heading'))
         display=Card('角色显示');self.visible=QCheckBox('显示桌面角色');self.visible.toggled.connect(lambda v:owner.dispatch('settings.visible',{'visible':v},self.visible))
         self.scale=QSlider(Qt.Orientation.Horizontal);self.scale.setRange(50,125);self.scale_value=label('100%');self.scale.valueChanged.connect(lambda v:self.scale_value.setText(f'{v}%'))
-        self.scale_commit=QTimer(self);self.scale_commit.setSingleShot(True);self.scale_commit.setInterval(200)
+        self.scale_commit=QTimer(self);self.scale_commit.setSingleShot(True);self.scale_commit.setInterval(160)
+        self.scale.sliderPressed.connect(self.scale_commit.stop)
         self.scale_commit.timeout.connect(lambda:owner.dispatch('settings.scale',{'scale':self.scale.value()/100},self.scale))
         self.scale.actionTriggered.connect(lambda action:self.scale_commit.start() if not self.scale.isSliderDown() else None)
         self.scale.sliderReleased.connect(lambda:owner.dispatch('settings.scale',{'scale':self.scale.value()/100},self.scale))
@@ -240,9 +234,23 @@ class SettingsPage(QWidget):
         general=Card('通用');self.startup=QCheckBox('开机启动');self.startup.toggled.connect(lambda v:owner.dispatch('settings.startup',{'enabled':v},self.startup));general.layout.addWidget(self.startup)
         self.focused=QCheckBox('专注模式：减少角色动作与闲聊');self.focused.toggled.connect(lambda v:owner.dispatch('settings.focused',{'enabled':v},self.focused));general.layout.addWidget(self.focused)
         self.double=QComboBox();self.double.activated.connect(lambda index:owner.dispatch('settings.double_click',{'id':self.double.itemData(index)},self.double));general.layout.addWidget(row(label('双击角色'),self.double));l.addWidget(general)
+        desktop = Card('桌面交互')
+        self.desktop_controls = {}
+        for key, title, hint in (
+            ('snap', '靠近屏幕边缘时吸附', '在屏幕边缘附近松开鼠标，角色会自动贴边。'),
+            ('fullscreen', '全屏时自动避让', '同一屏幕上有全屏应用时暂时隐藏角色。'),
+            ('smooth', '显示与隐藏时淡入淡出', '关闭后即时显隐，拖放吸附也会立即完成。'),
+            ('passthrough', '透明区域允许点击穿透', '点击角色周围的透明区域时，直接操作下方窗口。'),
+        ):
+            box = QCheckBox(title)
+            box.setToolTip(hint)
+            box.toggled.connect(lambda checked, k=key, b=box: owner.dispatch(
+                'settings.desktop', {'key': k, 'enabled': checked}, b))
+            self.desktop_controls[key] = box
+            desktop.layout.addWidget(box)
         self.motion_card = Card('陪伴动作')
         self.motion_controls = {}
-        for key, title in [('actions', '自主动作与离开后迎接'), ('responses', '待办、计时和提醒联动')]:
+        for key, title in [('actions', '自主动作与离开后迎接'), ('responses', '待办、计时、Codex 与提醒联动')]:
             box = QCheckBox(title)
             box.toggled.connect(lambda checked, k=key, b=box: owner.dispatch(
                 'settings.behavior', {'key': k, 'enabled': checked}, b))
@@ -258,7 +266,9 @@ class SettingsPage(QWidget):
         notify=Card('通知');self.dnd=QCheckBox('免打扰');self.dnd.toggled.connect(lambda v:owner.dispatch('settings.dnd',{'enabled':v},self.dnd));notify.layout.addWidget(self.dnd)
         notify.layout.addWidget(label('开启后提醒只进入记录，不显示气泡；与专注模式不同。','muted'))
         history=button('通知记录','history');history.clicked.connect(owner.show_history);notify.layout.addWidget(history);l.addWidget(notify)
-        shortcuts=Card('快捷键');self.hotkey=label('呼出小屋：Ctrl + Alt + P','muted');shortcuts.layout.addWidget(self.hotkey)
+        shortcuts=Card('鼠标与快捷键')
+        shortcuts.layout.addWidget(label('单击收放小屋  ·  右键开关菜单  ·  中键点头\nCtrl + 单击打开工作台  ·  Ctrl + 滚轮缩放角色', 'muted'))
+        self.hotkey=label('呼出小屋：Ctrl + Alt + P','muted');shortcuts.layout.addWidget(self.hotkey)
         self.favorite_hotkeys=QCheckBox('启用收藏热键（重启生效）');self.favorite_hotkeys.toggled.connect(lambda v:owner.dispatch('settings.favorite_hotkeys',{'enabled':v},self.favorite_hotkeys));shortcuts.layout.addWidget(self.favorite_hotkeys)
         self.favorite_status = label('', 'muted')
         self.favorite_status.setWordWrap(True)
@@ -272,18 +282,22 @@ class SettingsPage(QWidget):
         for card in (display,general,notify,shortcuts,self.plugins,data):l.removeWidget(card)
         run=Card('后台运行');run.layout.addWidget(label('收起小屋不会退出桌宠，计时和提醒继续运行。','muted'))
         quit_button=button('退出桌宠','close');quit_button.clicked.connect(owner.confirm_exit);run.layout.addWidget(quit_button)
-        l.addWidget(CardColumns(display,general,self.motion_card,notify,shortcuts,self.plugins,data,run))
+        l.addWidget(CardColumns(display,general,desktop,self.motion_card,notify,shortcuts,self.plugins,data,run))
         self.focused.setText('专注模式：减少动作与闲聊')
         opened.setText('数据目录')
         l.addStretch()
     def update_snapshot(self,s):
-        self.snapshot=s;settings=s.get('settings',{})
+        settings=s.get('settings',{})
         if not self.owner.is_pending(self.visible):set_checked(self.visible,settings.get('pet_visible',True))
         if not self.scale.isSliderDown() and not self.scale_commit.isActive() and not self.owner.is_pending(self.scale):
             with QSignalBlocker(self.scale):self.scale.setValue(round(settings.get('scale',1)*100))
             self.scale_value.setText(f'{self.scale.value()}%')
         self.scale.setEnabled(bool(settings.get('renderer_mode',False)) and not self.owner.is_pending(self.scale))
         self.scale.setToolTip('桌面角色大小')
+        desktop = settings.get('desktop', {})
+        for key, box in self.desktop_controls.items():
+            if not self.owner.is_pending(box):
+                set_checked(box, desktop.get(key, True))
         if not self.owner.is_pending(self.drag_mode):
             with QSignalBlocker(self.drag_mode):
                 self.drag_mode.setCurrentIndex(max(0, self.drag_mode.findData(settings.get('drag_mode', 'free'))))
@@ -311,7 +325,7 @@ class SettingsPage(QWidget):
                 self.double.clear()
                 for a in actions:self.double.addItem(a['title'],a['id'])
         if not self.owner.is_pending(self.double):
-            with QSignalBlocker(self.double):self.double.setCurrentIndex(self.double.findData(settings.get('double_click','companion.idle')))
+            with QSignalBlocker(self.double):self.double.setCurrentIndex(self.double.findData(settings.get('double_click','companion.wave')))
         info = '收藏操作：Ctrl + Alt + 1～4'
         if settings.get('favorite_hotkeys_active'):
             registered = settings.get('favorite_registered', [])

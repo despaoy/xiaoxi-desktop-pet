@@ -2,6 +2,8 @@
 
 Plain Tk, local usage only. The home remains the single full-feature dashboard.
 """
+from functools import lru_cache
+import math
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import datetime
@@ -10,33 +12,31 @@ try:
     from PIL import Image, ImageTk
 except ImportError:  # Basic Tk mode remains standard-library-only.
     Image = ImageTk = None
-from desktop_pet.menu_style import display_scale, layout_width, shortcut_presentation, wrap_label
-
-from desktop_pet.actions import CATEGORIES
-from desktop_pet.ui import UI_FONT, draw_icon, CARD, BORDER
-
 from desktop_pet.action_usage import recommended_actions
-
-# Menu-only palette: do not change existing windows or saved appearance settings.
-MENU_CARD, MENU_BORDER, MENU_HOVER = "#FFFCF9", "#CBB9E1", "#F0E7FA"
-MENU_ACCENT, MENU_INK, MENU_MUTED = "#8154BB", "#4E3870", "#927DA6"
+from desktop_pet.actions import CATEGORIES
 from desktop_pet.graphics import rounded_rect
-from desktop_pet.windowing import decorate, native_window_bounds
 from desktop_pet.menu_pointer import PopupClicks
+from desktop_pet.menu_style import display_scale, layout_width, shortcut_presentation, wrap_label
+from desktop_pet.theme import DARK, LIGHT
+from desktop_pet.ui import UI_FONT
+from desktop_pet.windowing import native_window_bounds
+
+
+def menu_palette():
+    # Read the Hub's native QSettings value on open without loading Qt into Tk.
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\XiaoXi\Hub') as key:
+            dark, _ = winreg.QueryValueEx(key, 'dark')
+        return DARK if str(dark).lower() in ('true', '1') else LIGHT
+    except (ImportError, OSError):
+        return LIGHT
+
 
 BASE = Path(__file__).resolve().parent.parent
-CAPTION = '#68776C'
-MENU_ICON = '#8B63BF'
-MENU_SEP = '#E8DFF0'
-DANGER = '#C0566A'
-DANGER_HOVER = '#FDF1F3'
-PAUSE = '#C9963F'
 KEY = '#FE00FE'
 
-WIDTH = 230
-INSET = 8
-RADIUS = 11
-SUB_WIDTH = 232
+SUB_WIDTH = 178
 
 CATEGORY_ICONS = {
     'companion': 'heart', 'productivity': 'bell', 'shortcuts': 'folder',
@@ -53,8 +53,13 @@ def menu_fonts(root):
     return scale, family
 
 
-def menu_metrics(root, actions=()):
-    scale, family = menu_fonts(root)
+@lru_cache(maxsize=4)
+def _portrait(size):
+    with Image.open(BASE / 'assets/ui/menu-portrait-lavender.png') as source:
+        return source.convert('RGBA').resize((size, size), Image.Resampling.LANCZOS)
+
+
+def menu_metrics(root, scale, family, actions):
     font = tkfont.Font(root, family=family, size=-round(13 * scale))
     quick_font = tkfont.Font(root, family=family, size=-round(12 * scale))
     labels = [shortcut_presentation(a.id, a.title)[0] for a in actions]
@@ -63,7 +68,7 @@ def menu_metrics(root, actions=()):
                          root.winfo_screenwidth())
     width = max(width, min(root.winfo_screenwidth() - 16,
                 max(font.measure(title) for title, _ in CATEGORIES.values()) + round(76 * scale)))
-    return width, max(round(34 * scale), font.metrics('linespace') + round(12 * scale))
+    return width, max(round(28 * scale), font.metrics('linespace') + round(8 * scale))
 
 
 def clamp_position(x, y, width, height, screen_w, screen_h):
@@ -93,29 +98,12 @@ def popup_anchor(app):
     actual = native_window_bounds(getattr(app, 'renderer_window_id', None))
     if actual is not None:
         return actual
-    pet = getattr(app, 'pet', None)
-    if pet is not None:
-        actual = native_window_bounds(pet.winfo_id())
-        if actual is not None:
-            return actual
     x, y = getattr(app, 'pet_x', 0), getattr(app, 'pet_y', 0)
     w, h = getattr(app, 'pet_width', 0), getattr(app, 'pet_height', 0)
     return (x, y, x + w, y + h), (0, 0, app.root.winfo_screenwidth(), app.root.winfo_screenheight())
 
 
-def icon_family(root):
-    try:
-        families = set(tkfont.families(root))
-    except Exception:
-        families = set()
-    if 'Segoe Fluent Icons' in families:
-        return 'Segoe Fluent Icons'
-    if 'Segoe MDL2 Assets' in families:
-        return 'Segoe MDL2 Assets'
-    return 'Segoe UI Symbol'
-
-
-def draw_menu_icon(canvas, x, y, name, size=18, color=MENU_ACCENT):
+def draw_menu_icon(canvas, x, y, name, size=18, color=LIGHT.accent):
     """Consistent line artwork, never dependent on emoji/icon-font availability."""
     unit = size / 20
     def coords(values):
@@ -142,6 +130,19 @@ def draw_menu_icon(canvas, x, y, name, size=18, color=MENU_ACCENT):
         line([10,1,10,10])
     elif name == 'moon':
         line([13,2,6,3,2,8,3,14,8,18,14,17,18,12,12,13,8,9,9,4,13,2], smooth=True)
+    elif name == 'wave':
+        line([4,10,3,7,4,6,8,10,5,4,6,3,10,8,9,2,11,2,13,8,14,4,16,5,16,13,
+              14,17,10,19,6,17,2,12,3,11,6,13], smooth=True)
+        line([16,1,18,2,19,5], smooth=True)
+    elif name == 'nod':
+        oval([2,2,18,18])
+        line([5,9,7,10,8,9])
+        line([12,9,13,10,15,9])
+        line([7,12,10,15,13,12], smooth=True)
+    elif name == 'think':
+        line([5,13,1,11,1,6,4,3,10,2,16,3,19,6,19,10,16,13,11,14,8,14,4,18,5,13], smooth=True)
+        for dot in (6,10,14):
+            line([dot,7.7,dot,8.3])
     elif name == 'heart':
         line([10,17,3,10,2,6,5,3,8,3,10,6,12,3,15,3,18,6,17,10,10,17], smooth=True)
     elif name == 'clock':
@@ -170,13 +171,28 @@ def draw_menu_icon(canvas, x, y, name, size=18, color=MENU_ACCENT):
         line([10,1,12,8,19,10,12,12,10,19,8,12,1,10,8,8,10,1])
 
 
+def arrow_navigation(window, rows):
+    def move(step):
+        options = [r for r in rows if r.enabled]
+        if options:
+            current = window.focus_get()
+            index = options.index(current) if current in options else (-1 if step > 0 else 0)
+            options[(index + step) % len(options)].focus_set()
+        return 'break'
+    window.bind('<Down>', lambda _: move(1))
+    window.bind('<Up>', lambda _: move(-1))
+
+
 class MenuHomeButton(tk.Canvas):
-    def __init__(self, parent, menu):
+    def __init__(self, parent, menu, page='home'):
+        self.palette = menu.palette
+        self.page = page
+        self.title = '小屋' if page == 'home' else '工作台'
         self.menu, self.hover = menu, False
         self.font = tkfont.Font(parent,family=menu.font_family,size=-round(12*menu.scale))
-        self.w = self.font.measure('小屋')+round(34*menu.scale)
-        self.h = max(round(32*menu.scale),self.font.metrics('linespace')+round(12*menu.scale))
-        super().__init__(parent,width=self.w,height=self.h,bg=MENU_CARD,
+        self.w = self.font.measure(self.title)+round(34*menu.scale)
+        self.h = max(round(28*menu.scale),self.font.metrics('linespace')+round(8*menu.scale))
+        super().__init__(parent,width=self.w,height=self.h,bg=self.palette.card,
                          highlightthickness=0,takefocus=True,cursor='hand2')
         for event in ('<Button-1>','<Return>','<space>'):
             self.bind(event, self._activate)
@@ -187,7 +203,7 @@ class MenuHomeButton(tk.Canvas):
         self._draw()
 
     def _activate(self,event=None):
-        self.menu._open_home()
+        self.menu._open_home(self.page)
         return 'break'
 
     def _hover(self,value):
@@ -197,73 +213,100 @@ class MenuHomeButton(tk.Canvas):
     def _draw(self):
         self.delete('all')
         scale=self.menu.scale
-        rounded_rect(self,0,0,self.w-1,self.h-1,round(7*scale),'#E9DFF4')
-        rounded_rect(self,1,1,self.w-2,self.h-2,round(7*scale),MENU_HOVER if self.hover else '#F8F3FC')
+        rounded_rect(self,0,0,self.w-1,self.h-1,round(7*scale),self.palette.line)
+        rounded_rect(self,1,1,self.w-2,self.h-2,round(7*scale),self.palette.hover if self.hover else self.palette.soft)
         size=round(17*scale)
-        draw_menu_icon(self,round(7*scale),(self.h-size)/2,'home',size,MENU_ACCENT)
-        self.create_text(round(28*scale),self.h/2,text='小屋',anchor='w',font=self.font,fill=MENU_ACCENT)
+        draw_menu_icon(self,round(7*scale),(self.h-size)/2,'home' if self.page=='home' else 'chart',size,self.palette.accent)
+        self.create_text(round(28*scale),self.h/2,text=self.title,anchor='w',font=self.font,fill=self.palette.accent)
 
 
 def clock_text(seconds):
-    seconds = max(0, int(seconds))
+    seconds = max(0, math.ceil(seconds))
     if seconds >= 3600:
-        return f'{seconds // 3600}:{(seconds % 3600) // 60:02d}'
+        return f'{seconds // 3600}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}'
     return f'{seconds // 60}:{seconds % 60:02d}'
 
 
-def usage_text(seconds):
-    minutes = max(0, int(seconds)) // 60
-    if minutes >= 60:
-        return f'{minutes // 60}h{minutes % 60:02d}m'
-    return f'{minutes}m'
+class MenuTimer(tk.Frame):
+    """A timer strip bound to the round that was open when the menu appeared."""
+    def __init__(self, parent, menu, service):
+        self.palette = menu.palette
+        super().__init__(parent, bg=self.palette.card)
+        self.menu, self.service = menu, service
+        self.revision = service.revision
+        self.job = None
+        px = lambda n: round(n * menu.scale)
+        font = (menu.font_family, -px(12), 'bold')
+        self.caption = tk.Label(self, bg=self.palette.card, fg=self.palette.ink, font=font, anchor='w')
+        self.caption.pack(side='left', fill='x', expand=True)
+        self.controls = {}
+        for delta in (5, -5):
+            btn = tk.Button(self, text=f'{delta:+} 分', font=(menu.font_family, -px(12)),
+                            bg=self.palette.hover, fg=self.palette.accent, disabledforeground=self.palette.muted,
+                            activebackground=self.palette.accent, activeforeground=self.palette.card,
+                            relief='flat', bd=0, padx=px(7), pady=px(4), cursor='hand2',
+                            command=lambda d=delta: self.adjust(d))
+            btn.pack(side='right', padx=px(2))
+            btn.bind('<Return>', lambda e, b=btn: b.invoke())
+            self.controls[delta] = btn
+        self.bind('<Enter>', lambda e: menu.close_submenu())
+        self.refresh()
 
+    def refresh(self):
+        self.job = None
+        timer = self.service.current
+        if not timer or self.service.revision != self.revision:
+            self.error('计时已变化，请重新打开菜单')
+            return
+        seconds = timer['remaining'] if timer.get('paused') else (
+            datetime.fromisoformat(timer['due']) - datetime.now()).total_seconds()
+        state = '暂停' if timer.get('paused') else '剩余'
+        self.caption.configure(text=f"{timer['kind']}{state}  {clock_text(seconds)}")
+        for delta, button in self.controls.items():
+            allowed = seconds > 0 and seconds + delta * 60 > 0 and timer['minutes'] + delta <= 240
+            button.configure(state='normal' if allowed else 'disabled')
+        self.job = self.after(1000, self.refresh)
 
-def timer_state(app):
-    try:
-        timer = app.store.get('plugin.productivity.timer')
-    except Exception:
-        timer = None
-    if not timer:
-        return '专注', '未开始', 0.0, False
-    kind = timer.get('kind', '专注')
-    if timer.get('paused'):
-        remaining = timer.get('remaining', 0)
-    else:
+    def adjust(self, delta):
+        if self.job is not None:
+            self.after_cancel(self.job)
+            self.job = None
         try:
-            remaining = max(0, (datetime.fromisoformat(timer['due']) - datetime.now()).total_seconds())
-        except (KeyError, ValueError):
-            remaining = 0
-    total = max(1, (timer.get('minutes') or 25) * 60)
-    return kind, clock_text(remaining), min(1.0, remaining / total), bool(timer.get('paused'))
+            self.service.adjust(delta, expected_revision=self.revision)
+        except ValueError as exc:
+            self.error(str(exc))
+            return
+        except Exception:
+            import logging
+            logging.exception('Menu timer adjustment failed')
+            self.error('计时保存失败，请检查日志')
+            return
+        self.revision = self.service.revision
+        self.refresh()
+
+    def error(self, text):
+        for button in self.controls.values():
+            button.pack_forget()
+        self.caption.configure(text=text, fg=self.palette.danger, wraplength=self.menu.card_width - 2*self.menu.inset - 10)
+
+    def destroy(self):
+        if self.job is not None:
+            self.after_cancel(self.job)
+            self.job = None
+        super().destroy()
 
 
 class Card(tk.Toplevel):
-    def __init__(self, app, width, inset=INSET, radius=RADIUS, background=CARD, border=BORDER, *, native=False,
-                 height=600, minimum=(560, 460), settings_key=None):
+    def __init__(self, app, width, *, inset, radius, palette):
+        self.palette = palette
         super().__init__(app.root)
         self.app = app
         self.card_width = width
         self.inset = inset
         self.radius = radius
-        self.background, self.border = background, border
         self.animation_jobs = []
         self._card_destroyed = False
-        self.icon_font = icon_family(app.root)
-        self.native = native
-        self.initial_height = height
-        self.settings_key = settings_key
-        self._size_job = None
-        self.bind('<Destroy>', self._cancel_pending, add='+')
-        if native:
-            self.configure(bg=CARD)
-            self.resizable(True, True)
-            self.minsize(min(minimum[0], self.winfo_screenwidth() - 32),
-                         min(minimum[1], self.winfo_screenheight() - 80))
-            self.body = tk.Frame(self, bg=CARD)
-            self.body.pack(fill='both', expand=True)
-            decorate(self)
-            self.bind('<Configure>', self._remember_size, add='+')
-            return
+        self.withdraw()
         self.overrideredirect(True)
         self.attributes('-topmost', True)
         self.configure(bg=KEY)
@@ -273,29 +316,15 @@ class Card(tk.Toplevel):
             pass
         self.canvas = tk.Canvas(self, bg=KEY, highlightthickness=0, bd=0)
         self.canvas.pack(fill='both', expand=True)
-        self.body = tk.Frame(self.canvas, bg=self.background)
+        self.body = tk.Frame(self.canvas, bg=self.palette.card)
 
     def finish(self, x, y, focus=True):
-        if self.native:
-            width, height = self.card_width, self.initial_height
-            saved = self.app.store.get('window.' + self.settings_key + '.size') if self.settings_key else None
-            if isinstance(saved, (list, tuple)) and len(saved) == 2 and all(isinstance(v, (int, float)) for v in saved):
-                width, height = saved
-            min_w, min_h = self.minsize()
-            width = max(min_w, min(int(width), self.winfo_screenwidth() - 32))
-            height = max(min_h, min(int(height), self.winfo_screenheight() - 100))
-            x = max(0, min(int(x), self.winfo_screenwidth() - width - 16))
-            y = max(0, min(int(y), self.winfo_screenheight() - height - 60))
-            self.geometry(f'{width}x{height}+{x}+{y}')
-            if focus:
-                self.focus_force()
-            return height
         self.body.update_idletasks()
         width = self.card_width
         height = max(56, self.body.winfo_reqheight() + 2 * self.inset)
         self.canvas.configure(width=width, height=height)
-        rounded_rect(self.canvas, 0, 0, width, height, self.radius + 1, self.border)
-        rounded_rect(self.canvas, 1, 1, width - 1, height - 1, self.radius, self.background)
+        rounded_rect(self.canvas, 0, 0, width, height, self.radius + 1, self.palette.line)
+        rounded_rect(self.canvas, 1, 1, width - 1, height - 1, self.radius, self.palette.card)
         self.canvas.create_window(self.inset, self.inset, window=self.body, anchor='nw',
                                   width=width - 2 * self.inset, height=height - 2 * self.inset)
         screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
@@ -307,9 +336,12 @@ class Card(tk.Toplevel):
         # +negative is an absolute coordinate in Tk; -negative is edge-relative.
         self.geometry(f'{width}x{height}+{x}+{y}')
         self._set_alpha(0.0)
-        self.animation_jobs.extend((
-            self.after(8, lambda: self._set_alpha(0.98)),
-            self.after(24, lambda: self._set_alpha(1.0))))
+        self.deiconify()
+        if getattr(self.app, 'store', {}).get('pet.smooth', True):
+            for delay, opacity in ((8, .55), (24, .83), (42, .96), (64, 1.0)):
+                self.animation_jobs.append(self.after(delay, self._set_alpha, opacity))
+        else:
+            self._set_alpha(1.0)
         if focus:
             self.focus_force()
         return height
@@ -326,31 +358,6 @@ class Card(tk.Toplevel):
         self.animation_jobs.clear()
         super().destroy()
 
-    def _remember_size(self, event):
-        if event.widget is not self or not self.settings_key:
-            return
-        if self._size_job:
-            self.after_cancel(self._size_job)
-        self._size_job = self.after(350, self._save_size)
-
-    def _cancel_pending(self, event):
-        if event.widget is self:
-            for name in ('_size_job', '_layout_job', '_draw_job', '_refresh_job'):
-                job = getattr(self, name, None)
-                if job:
-                    self.after_cancel(job)
-                    setattr(self, name, None)
-
-    def _save_size(self):
-        self._size_job = None
-        if self.state() == 'normal' and self.winfo_width() > 100:
-            self.app.store.set('window.' + self.settings_key + '.size',
-                               [self.winfo_width(), self.winfo_height()])
-
-    def toggle_maximize(self, event=None):
-        self.state('normal' if self.state() == 'zoomed' else 'zoomed')
-        return 'break'
-
     def _set_alpha(self, value):
         try:
             if self.winfo_exists():
@@ -363,7 +370,8 @@ class Row(tk.Frame):
     def __init__(self, parent, menu, icon, label, hint='', chevron=False,
                  command=None, category=None, enabled=True, danger=False,
                  height=28, font_size=9, in_submenu=False):
-        super().__init__(parent, bg=MENU_CARD, height=height, takefocus=enabled, highlightthickness=0)
+        self.palette = menu.palette
+        super().__init__(parent, bg=self.palette.card, height=height, takefocus=enabled, highlightthickness=0)
         self.scale = getattr(menu, 'scale', 1.0)
         px = lambda value: max(1, round(value * self.scale))
         font_size = -px(13)
@@ -375,32 +383,32 @@ class Row(tk.Frame):
         self.enabled = enabled
         self.danger = danger
         self.in_submenu = in_submenu
-        self._base_icon = DANGER if danger else MENU_ICON
-        self._base_text = DANGER if danger else MENU_INK
-        self._hover_bg = DANGER_HOVER if danger else MENU_HOVER
+        self._base_icon = self.palette.danger if danger else self.palette.accent
+        self._base_text = self.palette.danger if danger else self.palette.ink
+        self._hover_bg = self.palette.warning if danger else self.palette.hover
         self._parts = [self]
         self.icon = None
         self.icon_name = icon
         if icon:
-            self.icon = tk.Canvas(self, width=px(24), height=px(24), bg=MENU_CARD, highlightthickness=0)
-            draw_menu_icon(self.icon, px(3), px(3), icon, size=px(18), color=self._base_icon)
+            self.icon = tk.Canvas(self, width=px(24), height=px(24), bg=self.palette.card, highlightthickness=0)
+            draw_menu_icon(self.icon, px(3), px(3), icon, size=px(18), color=self._base_icon if enabled else self.palette.disabled)
             self.icon.pack(side='left', padx=(px(6), px(6)))
             self._parts.append(self.icon)
         else:
-            spacer = tk.Frame(self, bg=MENU_CARD, width=24, height=1)
+            spacer = tk.Frame(self, bg=self.palette.card, width=24, height=1)
             spacer.pack(side='left')
             self._parts.append(spacer)
-        self.text = tk.Label(self, text=label, font=(font_family, font_size), bg=MENU_CARD,
+        self.text = tk.Label(self, text=label, font=(font_family, font_size), bg=self.palette.card,
                              fg=self._base_text, anchor='w')
         self.hint = None
         if hint:
-            self.hint = tk.Label(self, text=hint, font=(UI_FONT, 7), bg=MENU_CARD, fg=MENU_MUTED)
+            self.hint = tk.Label(self, text=hint, font=(UI_FONT, 7), bg=self.palette.card, fg=self.palette.muted)
             self.hint.pack(side='right', padx=(2, 6))
             self._parts.append(self.hint)
         self.chevron = None
         if chevron:
             self.chevron = tk.Label(self, text='›', font=(font_family, -px(18)),
-                                    bg=MENU_CARD, fg='#A9B3C4')
+                                    bg=self.palette.card, fg=self.palette.muted)
             self.chevron.pack(side='right', padx=(0, 6))
             self._parts.append(self.chevron)
         self.text.pack(side='left', fill='x', expand=True)
@@ -418,9 +426,7 @@ class Row(tk.Frame):
         if category:
             self.bind('<Right>', self._click)
         if not enabled:
-            self.text.configure(fg='#B7BFCD')
-            if self.icon:
-                self.icon.itemconfigure('all', fill='#C2C9D6')
+            self.text.configure(fg=self.palette.disabled)
 
     def _enter(self, event=None):
         self.set_hover(True)
@@ -434,7 +440,7 @@ class Row(tk.Frame):
 
     def _click(self, event=None):
         if not self.enabled:
-            return
+            return None
         if self.category:
             self.menu.open_submenu(self)
             if getattr(event, 'keysym', '') in ('Right', 'Return', 'space'):
@@ -450,9 +456,9 @@ class Row(tk.Frame):
     def set_hover(self, on):
         if not self.enabled:
             return
-        bg = self._hover_bg if on else MENU_CARD
-        fg = (DANGER if self.danger else MENU_ACCENT) if on else self._base_text
-        icon_fg = (DANGER if self.danger else MENU_ACCENT) if on else self._base_icon
+        bg = self._hover_bg if on else self.palette.card
+        fg = (self.palette.danger if self.danger else self.palette.accent) if on else self._base_text
+        icon_fg = (self.palette.danger if self.danger else self.palette.accent) if on else self._base_icon
         for widget in self._parts + [self.text]:
             widget.configure(bg=bg)
         self.text.configure(fg=fg)
@@ -460,23 +466,24 @@ class Row(tk.Frame):
             self.icon.delete('all')
             draw_menu_icon(self.icon, round(3*self.scale), round(3*self.scale), self.icon_name, size=round(18*self.scale), color=icon_fg)
         if self.chevron:
-            self.chevron.configure(fg=MENU_ACCENT if on else '#A9B3C4')
+            self.chevron.configure(fg=self.palette.accent if on else self.palette.muted)
 
 
 class QuickButton(tk.Canvas):
     """A measured icon+label tile; no shortened-to-ellipsis action names."""
     def __init__(self, parent, menu, action):
+        self.palette = menu.palette
         self.menu, self.action = menu, action
         self.title = str(action.title)
         self.label, self.icon_name = shortcut_presentation(action.id, self.title)
         self.hover, self.tip, self.tip_job = False, None, None
         self.scale = menu.scale
         self.font = tkfont.Font(parent, family=menu.font_family, size=-round(12*self.scale))
-        self.cell_width = (menu.card_width - round(40*self.scale)) // 3
+        self.cell_width = (menu.card_width - round(34*self.scale)) // 3
         self.lines = wrap_label(self.label, self.font.measure,
-                               max(1, self.cell_width - round(34*self.scale)))
-        height = max(round(34*self.scale), len(self.lines)*self.font.metrics('linespace')+round(12*self.scale))
-        super().__init__(parent, bg=MENU_CARD, width=self.cell_width, height=height,
+                               max(1, self.cell_width - round(28*self.scale)))
+        height = max(round(28*self.scale), len(self.lines)*self.font.metrics('linespace')+round(8*self.scale))
+        super().__init__(parent, bg=self.palette.card, width=self.cell_width, height=height,
                          highlightthickness=0, takefocus=True, cursor='hand2')
         self.bind('<Configure>', self._draw)
         self.bind('<Enter>', self._enter)
@@ -491,14 +498,14 @@ class QuickButton(tk.Canvas):
         self.delete('all')
         w, h = max(1, self.winfo_width()), self.winfo_height()
         r = round(7*self.scale)
-        rounded_rect(self, 0, 0, w-1, h-1, r, '#E7D9F4')
-        rounded_rect(self, 1, 1, w-2, h-2, r, MENU_HOVER if self.hover else '#F8F3FC')
+        rounded_rect(self, 0, 0, w-1, h-1, r, self.palette.line)
+        rounded_rect(self, 1, 1, w-2, h-2, r, self.palette.hover if self.hover else self.palette.soft)
         size, gap = round(16*self.scale), round(4*self.scale)
         text_width = max(self.font.measure(line) for line in self.lines)
         left = (w-size-gap-text_width)/2
-        draw_menu_icon(self, left, (h-size)/2, self.icon_name, size, MENU_ACCENT)
+        draw_menu_icon(self, left, (h-size)/2, self.icon_name, size, self.palette.accent)
         self.create_text(left+size+gap, h/2, text='\n'.join(self.lines), anchor='w',
-                         font=self.font, fill=MENU_INK, justify='center')
+                         font=self.font, fill=self.palette.ink, justify='center')
 
     def _enter(self, event=None):
         self.hover = True
@@ -514,14 +521,15 @@ class QuickButton(tk.Canvas):
         self.tip = tk.Toplevel(self)
         self.tip.overrideredirect(True)
         self.tip.attributes('-topmost', True)
-        tk.Label(self.tip, text=self.title, bg=MENU_CARD, fg=MENU_INK,
+        tk.Label(self.tip, text=self.title, bg=self.palette.card, fg=self.palette.ink,
                  font=(self.menu.font_family, -round(12*self.scale)),
                  relief='solid', borderwidth=1, padx=6, pady=3).pack()
         self.tip.update_idletasks()
-        x, y = clamp_position(self.winfo_rootx(), self.winfo_rooty()+self.winfo_height(),
+        left, top, right, bottom = self.menu.placement_area
+        x, y = clamp_position(self.winfo_rootx()-left, self.winfo_rooty()+self.winfo_height()-top,
                               self.tip.winfo_reqwidth(), self.tip.winfo_reqheight(),
-                              self.winfo_screenwidth(), self.winfo_screenheight())
-        self.tip.geometry(f'+{x}+{y}')
+                              right-left, bottom-top)
+        self.tip.geometry(f'+{x+left}+{y+top}')
 
     def _cancel_tip(self):
         if self.tip_job is not None:
@@ -550,46 +558,47 @@ class Submenu(Card):
         font = tkfont.Font(menu.app.root, family=menu.font_family, size=-round(13*menu.scale))
         titles = [str(a.title) for a in menu.app.registry.category(category)]
         width = max(round(SUB_WIDTH*menu.scale), min(round(380*menu.scale), max((font.measure(t) for t in titles), default=0) + round(56*menu.scale)))
-        super().__init__(menu.app, min(width, menu.winfo_screenwidth() - 16), inset=round(10*menu.scale), radius=round(12*menu.scale), background=MENU_CARD, border=MENU_BORDER)
+        super().__init__(menu.app, min(width, menu.winfo_screenwidth() - 16), inset=round(8*menu.scale), radius=round(12*menu.scale), palette=menu.palette)
         self.menu = menu
         self.category = category
         self._build()
 
     def _build(self):
         tk.Label(self.body, text=CATEGORIES[self.category][0], font=(self.menu.font_family, -round(13*self.menu.scale), 'bold'),
-                 bg=MENU_CARD, fg=MENU_INK, anchor='w').pack(fill='x', padx=8, pady=(4, 6))
+                 bg=self.palette.card, fg=self.palette.ink, anchor='w').pack(fill='x', padx=8, pady=(4, 6))
         if self.category == 'productivity':
             self._reminder_line()
         actions = self.menu.app.registry.category(self.category)
         # No six-item truncation: removing the full-page link must not orphan actions.
-        viewport = tk.Frame(self.body, bg=MENU_CARD)
+        viewport = tk.Frame(self.body, bg=self.palette.card)
         viewport.pack(fill='both', expand=True)
         row_height = self.menu.row_height
         font = tkfont.Font(self, family=self.menu.font_family, size=-round(13*self.menu.scale))
         scroll = tk.Scrollbar(viewport, orient='vertical')
         text_budget = self.card_width-2*self.inset-round(36*self.menu.scale)-scroll.winfo_reqwidth()-8
-        labels = [wrap_label(str(a.title), font.measure, max(1,text_budget)) for a in actions]
-        heights = [max(row_height,len(lines)*font.metrics('linespace')+round(12*self.menu.scale)) for lines in labels]
+        labels = [wrap_label('回到待机' if a.id == 'companion.idle' else str(a.title),
+                             font.measure, max(1, text_budget)) for a in actions]
+        heights = [max(row_height,len(lines)*font.metrics('linespace')+round(8*self.menu.scale)) for lines in labels]
         total_height = sum(heights)
         self.body.update_idletasks()
         reserved = self.body.winfo_reqheight() + 2*self.inset + 16
         height = min(max(row_height, total_height),
-                     max(row_height, self.winfo_screenheight() - reserved))
+                     max(row_height, self.menu.placement_area[3] - self.menu.placement_area[1] - reserved))
         canvas = tk.Canvas(viewport, width=self.card_width - 38, height=height,
-                           bg=MENU_CARD, bd=0, highlightthickness=0)
+                           bg=self.palette.card, bd=0, highlightthickness=0)
         scroll.configure(command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
         canvas.pack(side='left', fill='both', expand=True)
         if total_height > height:
             scroll.pack(side='right', fill='y', before=canvas)
-        content = tk.Frame(canvas, bg=MENU_CARD)
+        content = tk.Frame(canvas, bg=self.palette.card)
         window = canvas.create_window(0, 0, anchor='nw', window=content)
         canvas.bind('<Configure>', lambda e: canvas.itemconfigure(window, width=e.width))
         content.bind('<Configure>', lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
         self.action_rows = []
         if not actions:
             tk.Label(content, text='此分类没有可用操作', font=(UI_FONT, 9),
-                     fg=MENU_MUTED, bg=MENU_CARD).pack(padx=8, pady=5)
+                     fg=self.palette.muted, bg=self.palette.card).pack(padx=8, pady=5)
         for action, lines, action_height in zip(actions, labels, heights):
             row = Row(content, self.menu, shortcut_presentation(action.id, action.title)[1], '\n'.join(lines),
                       command=lambda key=action.id: self.menu.app.invoke_action(key),
@@ -620,6 +629,7 @@ class Submenu(Card):
         bind_wheel(viewport)
         self.bind('<Escape>', lambda event: self.menu.close())
         self.bind('<Button-3>', lambda event: self.menu.close())
+        arrow_navigation(self, self.action_rows)
         self.bind('<Left>', lambda event: self._back())
         self.bind('<FocusOut>', self.menu._schedule_focus_check)
 
@@ -646,7 +656,7 @@ class Submenu(Card):
         if len(title) > 12:
             title = title[:11] + '…'
         tk.Label(self.body, text=f'下次提醒 {due} · {title}', font=(UI_FONT, 7),
-                 fg=MENU_MUTED, bg=MENU_CARD, anchor='w').pack(fill='x', padx=10, pady=(0, 2))
+                 fg=self.palette.muted, bg=self.palette.card, anchor='w').pack(fill='x', padx=10, pady=(0, 2))
 
     def finish(self, x, y, focus=False):
         return super().finish(x, y, focus=False)
@@ -656,8 +666,8 @@ class ContextMenu(Card):
     def __init__(self, app, x, y):
         self.quick_actions = tuple(recommended_actions(app.registry, app.store))
         self.scale, self.font_family = menu_fonts(app.root)
-        width, self.row_height = menu_metrics(app.root, self.quick_actions)
-        super().__init__(app, width, inset=round(10*self.scale), radius=round(12*self.scale), background=MENU_CARD, border=MENU_BORDER)
+        width, self.row_height = menu_metrics(app.root, self.scale, self.font_family, self.quick_actions)
+        super().__init__(app, width, inset=round(8*self.scale), radius=round(12*self.scale), palette=menu_palette())
         self.flyout = None
         self.submenu_job = None
         self.active_anchor = None
@@ -670,11 +680,9 @@ class ContextMenu(Card):
         self.avatar_image = None
         try:
             path = BASE / 'assets/ui/menu-portrait-lavender.png'
-            size = round(46*self.scale)
+            size = round(32*self.scale)
             if Image is not None:
-                with Image.open(path) as source:
-                    portrait = source.convert('RGBA').resize((size,size), Image.Resampling.LANCZOS)
-                self.avatar_image = ImageTk.PhotoImage(portrait, master=app.root)
+                self.avatar_image = ImageTk.PhotoImage(_portrait(size), master=app.root)
             else:
                 # Tk has native PNG support; use the SAME new portrait even in
                 # the documented no-Pillow basic mode (integer downsampling).
@@ -689,8 +697,19 @@ class ContextMenu(Card):
         self.bind('<Escape>', lambda event: self.close())
         self.bind('<Button-3>', lambda event: self.close())
         self.bind('<FocusOut>', self._schedule_focus_check)
+        arrow_navigation(self, self.category_rows.values())
+        for number, tile in enumerate(self.quick_buttons, 1):
+            self.bind(f'<Key-{number}>', tile._activate)
+        self.bind('<Key-w>', lambda _: self._open_home('workbench'))
+        self.bind('<Key-h>', lambda _: self._open_home())
         self.pointer_observer = PopupClicks()
         self.pointer_job = self.after(20, self._check_pointer)
+        self._sync_menu(True)
+
+    def _sync_menu(self, opened):
+        renderer = getattr(self.app, 'renderer', None)
+        if renderer and renderer.ready:
+            renderer.state(menuOpen=opened)
 
     def _check_pointer(self):
         self.pointer_job = None
@@ -706,47 +725,44 @@ class ContextMenu(Card):
 
     def _build(self):
         px = lambda value: max(1, round(value*self.scale))
-        header = tk.Frame(self.body, bg=MENU_CARD)
-        header.pack(fill='x', pady=(px(2), px(12)))
-        avatar = tk.Canvas(header, width=px(46), height=px(46), bg=MENU_CARD, highlightthickness=0)
+        header = tk.Frame(self.body, bg=self.palette.card)
+        header.pack(fill='x', pady=(0, px(6)))
+        avatar = tk.Canvas(header, width=px(32), height=px(32), bg=self.palette.card, highlightthickness=0)
         avatar.pack(side='left', padx=(px(2), px(9)))
         if self.avatar_image is not None:
-            avatar.create_image(px(23), px(23), image=self.avatar_image)
+            avatar.create_image(px(16), px(16), image=self.avatar_image)
         else:
-            avatar.create_oval(2, 2, px(44), px(44), fill=MENU_HOVER, outline=MENU_BORDER)
-            avatar.create_text(px(23), px(23), text='汐', fill=MENU_ACCENT,
+            avatar.create_oval(2, 2, px(30), px(30), fill=self.palette.hover, outline=self.palette.line)
+            avatar.create_text(px(16), px(16), text='汐', fill=self.palette.accent,
                                font=(self.font_family, -px(16), 'bold'))
-        info = tk.Frame(header, bg=MENU_CARD)
-        info.pack(side='left')
-        tk.Label(info, text='小汐', font=(self.font_family, -px(16), 'bold'), fg=MENU_INK,
-                 bg=MENU_CARD, anchor='w').pack(anchor='w')
-        status = tk.Frame(info, bg=MENU_CARD)
-        status.pack(anchor='w', pady=(px(3), 0))
-        dot = tk.Canvas(status, width=px(8), height=px(8), bg=MENU_CARD, highlightthickness=0)
-        dot.create_oval(1, 1, px(7), px(7), fill='#8CBF6D', outline='')
-        dot.pack(side='left', padx=(0, px(4)))
-        tk.Label(status, text=self._status_line(), font=(self.font_family, -px(11)), fg=MENU_MUTED,
-                 bg=MENU_CARD, anchor='w').pack(side='left')
+        tk.Label(header, text=self._status_line(), font=(self.font_family, -px(13), 'bold'),
+                 fg=self.palette.ink, bg=self.palette.card).pack(side='left')
+        MenuHomeButton(header, self, 'workbench').pack(side='right', padx=px(2))
         home = MenuHomeButton(header, self)
         home.pack(side='right', padx=px(2))
-        quick = tk.Frame(self.body, bg=MENU_CARD)
-        quick.pack(fill='x', pady=(0, px(8)), padx=px(2))
+        plugins = getattr(getattr(self.app, 'plugins', None), 'plugins', {})
+        service = getattr(plugins.get('productivity'), 'timer', None)
+        if service and service.current:
+            self.timer_strip = MenuTimer(self.body, self, service)
+            self.timer_strip.pack(fill='x', padx=px(4), pady=(0, px(5)))
+        quick = tk.Frame(self.body, bg=self.palette.card)
+        quick.pack(fill='x', pady=(0, px(5)), padx=px(2))
         self.quick_buttons = []
         for index, action in enumerate(self.quick_actions):
             quick.columnconfigure(index, weight=1, uniform='quick')
             button = QuickButton(quick, self, action)
             button.grid(row=0, column=index, sticky='nsew', padx=px(2))
             self.quick_buttons.append(button)
-        tk.Frame(self.body, bg=MENU_SEP, height=1).pack(fill='x', padx=5, pady=(1, 4))
-        self.category_view = tk.Frame(self.body, bg=MENU_CARD)
+        tk.Frame(self.body, bg=self.palette.line, height=1).pack(fill='x', padx=5, pady=(1, 4))
+        self.category_view = tk.Frame(self.body, bg=self.palette.card)
         self.category_view.pack(fill='x', padx=px(2))
-        self.category_canvas = tk.Canvas(self.category_view, bg=MENU_CARD,
+        self.category_canvas = tk.Canvas(self.category_view, bg=self.palette.card,
             width=self.card_width-2*self.inset-px(4), height=len(CATEGORIES)*self.row_height,
             highlightthickness=0, bd=0)
         self.category_scroll = tk.Scrollbar(self.category_view, orient='vertical', command=self.category_canvas.yview)
         self.category_canvas.configure(yscrollcommand=self.category_scroll.set)
         self.category_canvas.pack(side='left', fill='both', expand=True)
-        category_content = tk.Frame(self.category_canvas, bg=MENU_CARD)
+        category_content = tk.Frame(self.category_canvas, bg=self.palette.card)
         category_window = self.category_canvas.create_window(0,0,anchor='nw',window=category_content)
         self.category_canvas.bind('<Configure>',lambda event:self.category_canvas.itemconfigure(category_window,width=event.width))
         category_content.bind('<Configure>',lambda event:self.category_canvas.configure(scrollregion=self.category_canvas.bbox('all')))
@@ -767,8 +783,8 @@ class ContextMenu(Card):
             for child in widget.winfo_children():
                 bind_wheel(child)
         bind_wheel(self.category_view)
-        tk.Frame(self.body, bg=MENU_SEP, height=1).pack(fill='x', padx=5, pady=4)
-        bottom = tk.Frame(self.body, bg=MENU_CARD)
+        tk.Frame(self.body, bg=self.palette.line, height=1).pack(fill='x', padx=5, pady=4)
+        bottom = tk.Frame(self.body, bg=self.palette.card)
         bottom.pack(fill='x', pady=(0, 2))
         Row(bottom, self, 'eye' if self.app.pet_hidden else 'eye_off', '显示宠物' if self.app.pet_hidden else '隐藏宠物',
             command=self.app.toggle_pet_visibility, height=self.row_height).pack(side='left', fill='x', expand=True)
@@ -779,7 +795,7 @@ class ContextMenu(Card):
         self.body.update_idletasks()
         total = len(CATEGORIES)*self.row_height
         non_list = self.body.winfo_reqheight()-total+2*self.inset
-        available = max(self.row_height,self.winfo_screenheight()-16-non_list)
+        available = max(self.row_height,self.placement_area[3]-self.placement_area[1]-16-non_list)
         if total > available:
             self.category_canvas.configure(height=available)
             self.category_scroll.pack(side='right',fill='y',before=self.category_canvas)
@@ -794,19 +810,23 @@ class ContextMenu(Card):
         elif bottom>current+self.category_canvas.winfo_height():
             self.category_canvas.yview_moveto((bottom-self.category_canvas.winfo_height())/total)
 
-    def _open_home(self):
+    def _open_home(self, page='home'):
         self.close()
-        self.app.show_hub()
+        if page == 'home':
+            self.app.show_hub()
+        else:
+            self.app.show_hub(page)
+        return 'break'
 
     def _status_line(self):
         try:
             if self.app.store.get('dnd', False):
                 return '免打扰'
             if getattr(self.app, 'focused', False):
-                return '专注模式'
+                return '专注中'
         except Exception:
             pass
-        return '在这里陪你'
+        return '小汐'
 
     def schedule_submenu(self, anchor):
         self._cancel_submenu_job()
@@ -814,7 +834,7 @@ class ContextMenu(Card):
             return
         if self.flyout is not None:
             self.close_submenu()
-        self.submenu_job = self.after(80, lambda: self.open_submenu(anchor))
+        self.submenu_job = self.after(155, lambda: self.open_submenu(anchor))
 
     def open_submenu(self, anchor):
         self._cancel_submenu_job()
@@ -858,9 +878,10 @@ class ContextMenu(Card):
     def _schedule_focus_check(self, event=None):
         if getattr(self, '_closing', False):
             return
-        if self.focus_job is not None:
-            self.after_cancel(self.focus_job)
-        self.focus_job = self.after(120, self._check_focus)
+        # Focus can move through several child widgets on its way to a flyout.
+        # Resolve once after that event batch, without restarting a delay.
+        if self.focus_job is None:
+            self.focus_job = self.after_idle(self._check_focus)
 
     def _check_focus(self):
         self.focus_job = None
@@ -886,6 +907,7 @@ class ContextMenu(Card):
         if getattr(self, '_closing', False):
             return
         self._closing = True
+        self._sync_menu(False)
         observer = getattr(self, 'pointer_observer', None)
         if observer is not None:
             observer.close()

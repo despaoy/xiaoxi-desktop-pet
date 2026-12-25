@@ -16,7 +16,7 @@ from desktop_pet.hub_backend import HubBackend
 BASE = Path(__file__).resolve().parent.parent
 
 
-def run(connection):
+def run(connection, motion_dir=None):
     """Spawn target: no Store, PluginManager or Tk is created in this process."""
     from desktop_pet import windowing
     windowing.initialize()
@@ -26,6 +26,7 @@ def run(connection):
         from PySide6.QtWidgets import QApplication
         from desktop_pet.qt_hub import HubWindow
         qt = QApplication([])
+        qt.setProperty('motion_dir', motion_dir)
         qt.setQuitOnLastWindowClosed(False)
         closed = False
 
@@ -59,7 +60,7 @@ def run(connection):
                     elif kind == 'result':
                         window.apply_result(message)
                     elif kind == 'show':
-                        if message.get('page') and hasattr(window, 'select_page'):
+                        if message.get('page'):
                             window.select_page(message['page'])
                         window.restore()
                         timer.setInterval(40)
@@ -142,7 +143,9 @@ class QtHubHost:
             return False
         parent, child = multiprocessing.get_context('spawn').Pipe()
         self.connection = parent
-        self.process = multiprocessing.get_context('spawn').Process(target=run, args=(child,), daemon=True, name='XiaoXiHub')
+        folder = getattr(getattr(self.app, 'custom', None), 'folder', None)
+        self.process = multiprocessing.get_context('spawn').Process(
+            target=run, args=(child, str(folder) if folder else None), daemon=True, name='XiaoXiHub')
         try:
             self.process.start()
         except Exception:

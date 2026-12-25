@@ -140,7 +140,7 @@ class CoreTests(unittest.TestCase):
 
     def test_midnight_split(self):
         usage = load('usage')
-        self.assertEqual(list(usage.split_interval(datetime(2026,10,19,23,59,59),datetime(2026,10,20,0,0,1))), [('2026-10-19',1),('2026-10-20',1)])
+        self.assertEqual(list(usage.split_interval(datetime(2026,10,19,23,59,59),datetime(2026,10,20,0,0,1))), [('2026-10-19',23,1),('2026-10-20',0,1)])
 
     def test_idle_and_suspend_not_counted(self):
         module = load('usage')

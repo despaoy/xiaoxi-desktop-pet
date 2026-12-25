@@ -23,7 +23,7 @@ def run(connection, position, disable_sandbox=False,
         import threading
         from functools import partial
         from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-        from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Slot, Signal, QFile, QIODevice
+        from PySide6.QtCore import QEvent, QObject, QTimer, Qt, QUrl, Slot, Signal, QFile, QIODevice
         from PySide6.QtGui import QColor, QIcon, QCursor
         from PySide6.QtWidgets import QApplication
         from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -32,8 +32,31 @@ def run(connection, position, disable_sandbox=False,
         stage = 'application'
         connection.send({'event': 'loading', 'stage': stage})
 
+        from desktop_pet.services.custom_motion import verified_bytes
+        # Access only exact opaque identifiers registered by the parent. Never
+        # mount the user data folder or pass source paths to the web page.
+        custom_clips = {}
+
         class Handler(SimpleHTTPRequestHandler):
             def do_GET(self):
+                if self.path.startswith('/library/'):
+                    item = custom_clips.get(self.path[9:])
+                    if not item:
+                        self.send_error(404)
+                        return
+                    try:
+                        body = verified_bytes(item)
+                    except (OSError, ValueError):
+                        self.send_error(404)
+                        return
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/webp')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if self.path == '/qwebchannel.js':
                     script = QFile(':/qtwebchannel/qwebchannel.js')
                     if not script.open(QIODevice.OpenModeFlag.ReadOnly):
@@ -62,6 +85,13 @@ def run(connection, position, disable_sandbox=False,
         stage = 'server'
         connection.send({'event': 'loading', 'stage': stage})
         app = QApplication([])
+        quitting = False
+
+        def shutdown():
+            nonlocal quitting
+            quitting = True
+            app.quit()
+
         app.setApplicationName('小汐桌宠')
         app.setApplicationDisplayName('小汐桌宠')
         app.setWindowIcon(QIcon(str(windowing.asset('app-icon.ico'))))
@@ -81,6 +111,8 @@ def run(connection, position, disable_sandbox=False,
 
         def renderer_terminated(status, code):
             status_value = int(getattr(status, 'value', status))
+            if quitting and status_value == 0 and code == 0:
+                return
             status_name = {0: '正常结束', 1: '异常终止', 2: '崩溃', 3: '被终止'}.get(
                 status_value, f'状态 {status_value}')
             connection.send({'event': 'error', 'stage': 'chromium',
@@ -93,23 +125,28 @@ def run(connection, position, disable_sandbox=False,
                               Qt.WindowType.WindowStaysOnTopHint |
                               Qt.WindowType.Tool)
         window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         window.setStyleSheet('background: transparent')
         window.page().setBackgroundColor(QColor('transparent'))
         window.resize(int(size[0]), int(size[1]))
+        def pet_area(screen, w, h):
+            a = screen.availableGeometry()
+            return windowing.pet_work_area(w, h, (a.left(), a.top(), a.right()+1, a.bottom()+1))
+
         def place(x, y, screen=None, *, dragging=False):
             from PySide6.QtCore import QPoint
             center = QPoint(x + window.width() // 2, y + window.height() // 2)
             target = screen or app.screenAt(center) or app.screenAt(QPoint(x, y)) or app.primaryScreen()
             if not target:
                 return
-            area = target.availableGeometry()
-            nx, ny = windowing.clamp_to_work_area(x, y, window.width(), window.height(),
-                (area.left(), area.top(), area.right() + 1, area.bottom() + 1))
+            area = pet_area(target, window.width(), window.height())
+            nx, ny = windowing.clamp_to_work_area(x, y, window.width(), window.height(), area)
             window.move(nx, ny)
             if not dragging and (nx, ny) != (x, y):
                 connection.send({'event': 'moved', 'x': nx, 'y': ny})
 
         def recheck_screen(*_):
+            motion.slide.stop()
             place(window.x(), window.y())
 
         def track_screen(screen):
@@ -128,11 +165,26 @@ def run(connection, position, disable_sandbox=False,
         class Bridge(QObject):
             stateChanged = Signal(str)
 
+            def eventFilter(self, obj, event):
+                # WebEngine may consume Ctrl+wheel before the page receives it.
+                if (event.type() == QEvent.Type.Wheel
+                        and event.modifiers() & Qt.KeyboardModifier.ControlModifier
+                        and (obj is window or obj is window.focusProxy())):
+                    delta = event.angleDelta().y() or event.pixelDelta().y()
+                    if delta:
+                        self.stateChanged.emit(json.dumps({'wheel': delta, 'at': event.timestamp()}))
+                    event.accept()
+                    return True
+                return False
+
             @Slot(str)
             def event(self, name):
-                if name in ('ready', 'click', 'menu', 'hover', 'leave'):
+                if name == 'ready':
                     connection.send({'event': name, 'x': window.x(), 'y': window.y(),
                                      'hwnd': int(window.winId())})
+                elif name in ('press', 'click', 'menu', 'hover', 'leave', 'dismiss',
+                              'workbench', 'nod', 'grow', 'shrink'):
+                    connection.send({'event': name})
 
             @Slot(str)
             def error(self, message):
@@ -145,6 +197,7 @@ def run(connection, position, disable_sandbox=False,
 
             @Slot()
             def beginDrag(self):
+                motion.slide.stop()
                 self.origin = window.pos()
                 if hasattr(self, 'grip'):
                     del self.grip
@@ -167,35 +220,79 @@ def run(connection, position, disable_sandbox=False,
                     del self.origin
                     if hasattr(self, "grip"):
                         del self.grip
-                    connection.send({'event': 'moved', 'x': window.x(), 'y': window.y()})
+                    motion.release(app.screenAt(QCursor.pos()) or window.screen())
 
+        def report_position():
+            connection.send({'event': 'moved', 'x': window.x(), 'y': window.y()})
+
+        def sync_page(show):
+            if show:
+                place(window.x(), window.y())
+            bridge.stateChanged.emit(json.dumps({'visible': show}))
+            timer.setInterval(30 if show else 125)
+
+        from desktop_pet.window_motion import WindowMotion
+        from desktop_pet.hit_test import CursorHitTest
+        motion = WindowMotion(window, visible, sync_page, report_position)
+        hit_test = CursorHitTest(window)
         bridge = Bridge()
+        app.installEventFilter(bridge)
         channel = QWebChannel(window.page())
         channel.registerObject('pet', bridge)
         window.page().setWebChannel(channel)
 
         def poll():
+            nonlocal custom_clips
             try:
                 while connection.poll():
                     data = connection.recv()
                     if data.get('command') == 'close':
-                        app.quit()
+                        shutdown()
                         return
                     if data.get('command') == 'resize':
+                        motion.slide.stop()
                         target = data.get('size') or (330, 345)
                         origin = data.get('position') or position
+                        screen = window.screen()
+                        x, y = origin
+                        if screen and tuple(target) != (window.width(), window.height()):
+                            old = pet_area(screen, window.width(), window.height())
+                            new = pet_area(screen, *target)
+                            if window.x() == old[0]:
+                                x = new[0]
+                            elif window.x() + window.width() == old[2]:
+                                x = new[2] - target[0]
+                            if window.y() == old[1]:
+                                y = new[1]
+                            elif window.y() + window.height() == old[3]:
+                                y = new[3] - target[1]
                         window.resize(int(target[0]), int(target[1]))
-                        place(*origin)
+                        place(x, y, screen)
+                        if (x, y) != tuple(origin):
+                            report_position()
                     if data.get('command') == 'state':
-                        if 'visible' in data:
-                            show = bool(data['visible'])
-                            if show and not window.isVisible():
-                                place(window.x(), window.y())
-                            window.setVisible(show)
-                            timer.setInterval(30 if show else 125)
-                        bridge.stateChanged.emit(json.dumps(data))
+                        if 'passthrough' in data:
+                            hit_test.set_enabled(bool(data.pop('passthrough')))
+                        if 'custom_clips' in data:
+                            custom_clips = data.pop('custom_clips')
+                            data['library'] = {k: v['ms'] for k, v in custom_clips.items()}
+                        motion.update(data)
+                        if data.pop('recall', False):
+                            motion.slide.stop()
+                            screen = app.screenAt(QCursor.pos()) or app.primaryScreen()
+                            if screen:
+                                _, _, right, bottom = pet_area(screen, window.width(), window.height())
+                                x = right - window.width() - 28
+                                y = bottom - window.height() - 20
+                                place(x, y, screen)
+                                connection.send({'event': 'moved', 'x': window.x(), 'y': window.y()})
+                        if not motion.visible:
+                            data.pop('clip', None)
+                        data.pop('command', None)
+                        if data:
+                            bridge.stateChanged.emit(json.dumps(data))
             except (EOFError, OSError):
-                app.quit()
+                shutdown()
         timer = QTimer()
         timer.timeout.connect(poll)
         timer.start(30 if visible else 125)
@@ -223,14 +320,11 @@ class WebPHost:
         import multiprocessing
         import time
         self.started = time.monotonic()
-        self.disable_sandbox = bool(disable_sandbox)
-        self.visible = bool(visible)
-        self.size = tuple(int(value) for value in size)
         context = multiprocessing.get_context('spawn')
         self.connection, child = context.Pipe()
         self.process = context.Process(
-            target=run, args=(child, position, self.disable_sandbox,
-                              self.size, self.visible), daemon=True)
+            target=run, args=(child, position, bool(disable_sandbox),
+                              tuple(map(int, size)), bool(visible)), daemon=True)
         self.process.start()
         child.close()
         self.ready = False
@@ -244,28 +338,23 @@ class WebPHost:
             result.append({'event': 'error', 'stage': '渲染通信', 'message': str(exc) or '动画进程连接中断'})
         return result
 
-    def state(self, **values):
+    def _send(self, command, **values):
         if self.process.is_alive():
             try:
-                self.connection.send({'command': 'state', **values})
+                self.connection.send({'command': command, **values})
             except (EOFError, OSError):
+                # events() owns disconnection reporting.
                 pass
+
+    def state(self, **values):
+        self._send('state', **values)
 
     def resize(self, size, position):
-        self.size = tuple(int(value) for value in size)
-        if self.process.is_alive():
-            try:
-                self.connection.send({'command': 'resize', 'size': self.size,
-                                      'position': tuple(int(value) for value in position)})
-            except (EOFError, OSError):
-                pass
+        self._send('resize', size=tuple(map(int, size)), position=tuple(map(int, position)))
 
     def close(self):
+        self._send('close')
         if self.process.is_alive():
-            try:
-                self.connection.send({'command': 'close'})
-            except (EOFError, OSError):
-                pass
             self.process.join(3)
             if self.process.is_alive():
                 self.process.terminate()

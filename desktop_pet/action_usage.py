@@ -11,8 +11,9 @@ import time
 
 KEY = 'navigation.action_usage'
 HALF_LIFE_SECONDS = 7 * 24 * 60 * 60
-DEFAULT_IDS = ('companion.idle', 'productivity.focus', 'shortcuts.mute')
+DEFAULT_IDS = ('companion.wave', 'productivity.focus', 'shortcuts.mute')
 ELIGIBLE_IDS = DEFAULT_IDS + (
+    'companion.idle', 'companion.nod', 'companion.think',
     'productivity.reminder', 'productivity.todo',
     'shortcuts.volume_up', 'shortcuts.volume_down',
     'usage.today', 'settings.dnd', 'settings.history',

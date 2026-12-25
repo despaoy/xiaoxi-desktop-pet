@@ -1,17 +1,15 @@
 """Small native Qt controls shared by the cozy hub. No application state here."""
 from pathlib import Path
 from desktop_pet.services.motion import CLIPS
-from PySide6.QtCore import QTimer, QVariantAnimation, QEasingCurve, Qt, QSize, QRectF
+from PySide6.QtCore import QSignalBlocker, QTimer, QVariantAnimation, QEasingCurve, Qt, QSize, QRectF
 from PySide6.QtGui import QMovie, QLinearGradient, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QStyle, QStylePainter, QStyleOptionButton, QFrame, QLabel, QPushButton, QHBoxLayout,
                               QVBoxLayout, QWidget, QSizePolicy)
 
 BASE = Path(__file__).resolve().parents[2]
-INK = '#514363'
-ACCENT = '#9776c5'
 
 
-def icon(name='spark', color='#9174b6'):
+def _button_icon(name, color):
     pix = QPixmap(44, 44); pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.scale(2, 2)
     p.setPen(QPen(QColor(color), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
@@ -21,6 +19,16 @@ def icon(name='spark', color='#9174b6'):
         path.moveTo(4, 9); path.lineTo(4, 20); path.lineTo(18, 20); path.lineTo(18, 9)
         path.moveTo(8, 20); path.lineTo(8, 13); path.lineTo(14, 13); path.lineTo(14, 20)
         p.drawPath(path)
+    elif name == 'moon':
+        path.moveTo(16, 3)
+        path.cubicTo(1, -1, -3, 19, 11, 20)
+        path.quadTo(18, 20, 20, 13)
+        path.cubicTo(12, 16, 9, 6, 16, 3)
+        p.drawPath(path)
+    elif name == 'grid':
+        for x in (2, 12):
+            for y in (2, 12):
+                p.drawRoundedRect(QRectF(x, y, 7, 7), 1.5, 1.5)
     elif name in ('clock', 'focus', 'history'):
         p.drawEllipse(QRectF(2, 2, 18, 18)); p.drawLine(11, 5, 11, 11); p.drawLine(11, 11, 16, 14)
     elif name in ('heart', 'interaction'):
@@ -38,6 +46,16 @@ def icon(name='spark', color='#9174b6'):
         p.drawLine(11,3,11,19);p.drawLine(3,11,19,11)
     elif name == 'minimize':
         p.drawLine(4,11,18,11)
+    elif name == 'stop':
+        p.drawRoundedRect(QRectF(4,4,14,14),2,2)
+    elif name == 'edit':
+        path.moveTo(3,19); path.lineTo(4,14); path.lineTo(15,3); path.lineTo(19,7)
+        path.lineTo(8,18); path.closeSubpath(); p.drawPath(path)
+        p.drawLine(12,6,16,10)
+    elif name == 'trash':
+        p.drawLine(3,5,19,5); p.drawLine(8,2,14,2)
+        p.drawRoundedRect(QRectF(5,5,12,15),2,2)
+        p.drawLine(9,9,9,16); p.drawLine(13,9,13,16)
     elif name == 'pause':
         p.drawLine(7,4,7,18);p.drawLine(15,4,15,18)
     elif name in ('play','next'):
@@ -46,8 +64,9 @@ def icon(name='spark', color='#9174b6'):
         p.drawLine(3,11,8,17);p.drawLine(8,17,19,5)
     elif name == 'bell':
         path.moveTo(4,16);path.lineTo(6,12);path.lineTo(6,8);path.cubicTo(6,1,16,1,16,8);path.lineTo(16,12);path.lineTo(18,16);path.closeSubpath();p.drawPath(path);p.drawLine(9,19,13,19)
-    elif name == 'edit':
-        path.moveTo(3,19);path.lineTo(5,13);path.lineTo(15,3);path.lineTo(19,7);path.lineTo(9,17);path.closeSubpath();p.drawPath(path)
+    elif name == 'terminal':
+        p.drawRoundedRect(QRectF(1, 3, 20, 16), 3, 3)
+        p.drawLine(5, 8, 8, 11); p.drawLine(8, 11, 5, 14); p.drawLine(11, 14, 16, 14)
     elif name == 'eye':
         path.moveTo(1,11);path.cubicTo(7,1,15,1,21,11);path.cubicTo(15,21,7,21,1,11);p.drawPath(path);p.drawEllipse(QRectF(8,8,6,6))
     else:
@@ -103,9 +122,19 @@ class HubButton(QPushButton):
 
 
 def button(text, icon='spark', primary=False):
-    b=HubButton(str(text));b.setProperty('primary',primary);b.setIcon(globals()['icon'](icon,'#ffffff' if primary else '#9174b6'))
-    b.setIconSize(QSize(19,19));b.setMinimumHeight(36);b.setCursor(Qt.CursorShape.PointingHandCursor);b.setAccessibleName(str(text))
+    b = HubButton(str(text))
+    b.setProperty('primary', primary)
+    b.setIcon(_button_icon(icon, '#ffffff' if primary else '#9174b6'))
+    b.setIconSize(QSize(19, 19))
+    b.setMinimumHeight(36)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.setAccessibleName(str(text))
     return b
+
+
+def set_checked(control, value):
+    with QSignalBlocker(control):
+        control.setChecked(bool(value))
 
 
 def row(*widgets):
@@ -127,38 +156,115 @@ def duration(seconds):
 
 
 class Card(QFrame):
-    def __init__(self,title='',parent=None):
+    def __init__(self,title='',parent=None, *, margins=(18,15,18,15), spacing=10):
         super().__init__(parent);self.setObjectName('cozyCard')
-        self.layout=QVBoxLayout(self);self.layout.setContentsMargins(14,12,14,12);self.layout.setSpacing(8)
+        self.layout=QVBoxLayout(self);self.layout.setContentsMargins(*margins);self.layout.setSpacing(spacing)
         if title:self.layout.addWidget(label(title,'cardTitle'))
+
+
+def landscape(width, height, ratio, dark):
+    """Paint the static scenery once at the monitor's physical resolution."""
+    from PySide6.QtGui import QRadialGradient
+    from PySide6.QtCore import QPointF
+    result = QPixmap(round(width*ratio), round(height*ratio))
+    result.setDevicePixelRatio(ratio)
+    result.fill(Qt.GlobalColor.transparent)
+    p = QPainter(result)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    frame = QPainterPath()
+    frame.addRoundedRect(QRectF(0, 0, width, height), 19, 19)
+    p.setClipPath(frame)
+    p.setPen(Qt.PenStyle.NoPen)
+    sky = QLinearGradient(0, 0, 0, height)
+    palette = ('#28294f', '#61568c', '#b788a7') if dark else ('#a3b5ee', '#e6d7f9', '#ffe7dc')
+    for t, color in zip((0, .6, 1), palette):
+        sky.setColorAt(t, QColor(color))
+    p.fillPath(frame, sky)
+    center = QPointF(width*.67, height*.37)
+    halo = QRadialGradient(center, height*.45)
+    halo.setColorAt(0, QColor(255, 247, 213, 175))
+    halo.setColorAt(1, QColor(255, 245, 220, 0))
+    p.fillPath(frame, halo)
+    p.setBrush(QColor('#fff6df'))
+    p.drawEllipse(center, height*.104, height*.104)
+    for x, y, r in ((.42,.21,4),(.61,.17,3),(.53,.43,6),(.76,.29,4),(.92,.19,6),(.97,.43,3),(.35,.62,3)):
+        p.save()
+        p.translate(x*width, y*height)
+        star = QPainterPath()
+        star.moveTo(0,-r)
+        star.quadTo(0,0,r,0)
+        star.quadTo(0,0,0,r)
+        star.quadTo(0,0,-r,0)
+        star.quadTo(0,0,0,-r)
+        p.drawPath(star)
+        p.restore()
+    p.scale(width / 900, height / 240)
+    for x, y, scale in ((460,78,.8),(736,108,1.3),(302,51,.45)):
+        p.save()
+        p.translate(x,y)
+        p.scale(scale,scale)
+        path = QPainterPath()
+        path.moveTo(-76,0)
+        path.cubicTo(-58,-5,-53,-12,-41,-9)
+        path.cubicTo(-22,-34,2,-30,13,-14)
+        path.cubicTo(31,-20,39,-3,85,0)
+        p.fillPath(path,QColor(255,252,251,35 if dark else 108))
+        p.restore()
+    ranges = [
+        (('#595487','#c3bce8'), (0,165), [(230,76,320,171,418,145),(505,120,500,98,565,134),(665,181,742,72,900,120)]),
+        (('#464374','#a5addd'), (0,185), [(180,120,350,194,447,159),(565,119,575,192,680,143),(791,92,807,147,900,129)]),
+        (('#35375f','#858fc7'), (0,175), [(230,160,331,202,465,178),(651,146,625,211,772,154),(818,137,841,163,900,140)])]
+    for colors, start, segments in ranges:
+        path = QPainterPath()
+        path.moveTo(*start)
+        for curve in segments:
+            path.cubicTo(*curve)
+        path.lineTo(900,240)
+        path.lineTo(0,240)
+        p.fillPath(path,QColor(colors[0 if dark else 1]))
+    lake=QLinearGradient(0,183,0,240)
+    lake.setColorAt(0,QColor('#786890' if dark else '#f3dbee'))
+    lake.setColorAt(1,QColor('#343960' if dark else '#9fb8ee'))
+    p.fillRect(QRectF(0,183,900,57),lake)
+    p.setBrush(QColor(255,248,219,155))
+    for x,y,w in [(587,186,33),(571,190,44),(605,194,34),(581,198,30),(562,202,22),(594,209,54),(542,221,73),(621,228,21),(478,200,24),(437,212,32)]:
+        p.drawRoundedRect(QRectF(x,y,w,1.7),.85,.85)
+    p.resetTransform()
+    veil=QLinearGradient(0,0,width*.71,0)
+    tone=QColor('#272742' if dark else '#eef0ff')
+    for t,alpha in ((0,255),(.46,241),(.78,110),(1,0)):
+        tone.setAlpha(alpha)
+        veil.setColorAt(t,tone)
+    p.fillPath(frame,veil)
+    p.end()
+    return result
 
 
 class Scene(QWidget):
     """Keep the native WebP decoder active only for a visible character."""
-    def __init__(self, kind='home', caption='', compact=False, parent=None):
+    def __init__(self, kind='home', caption='', parent=None):
         super().__init__(parent)
-        self.compact = compact
-        self.setMinimumHeight(86 if compact else 198)
+        self.setMinimumHeight(198)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.caption = label(caption, 'muted' if compact else 'speech')
+        self.caption = label(caption, 'speech')
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 8, 125 if compact else 175, 8)
+        layout.setContentsMargins(30, 12, 200, 12)
+        layout.setSpacing(8)
         layout.addStretch()
-        if not compact:
-            layout.addWidget(label('小汐在这里' if kind == 'interaction' else '欢迎回来', 'hero'))
+        self.kicker = label('动作互动' if kind == 'interaction' else '今日概览', 'eyebrow')
+        layout.addWidget(self.kicker)
+        layout.addWidget(label('小汐在这里' if kind == 'interaction' else '欢迎回来', 'hero'))
         layout.addWidget(self.caption)
         layout.addStretch()
-        self.poster = QPixmap(str(BASE / 'assets/ui/menu-avatar.png')) if compact else None
         self.movie = None
         self.clip_end = QTimer(self)
         self.clip_end.setSingleShot(True)
         self.clip_end.timeout.connect(lambda: self.play_clip('companion.idle'))
-        if not compact:
-            self.play_clip('companion.idle')
+        self.play_clip('companion.idle')
 
     def play_clip(self, action_id):
         name = action_id.partition('.')[2]
-        if self.compact or (name != 'idle' and name not in CLIPS):
+        if name != 'idle' and name not in CLIPS:
             return
         self.clip_end.stop()
         if self.movie:
@@ -200,20 +306,19 @@ class Scene(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        gradient = QLinearGradient(0, 0, self.width(), self.height())
-        gradient.setColorAt(0, QColor('#302d50' if dark else '#e5e0ff'))
-        gradient.setColorAt(1, QColor('#474269' if dark else '#f6eefc'))
-        painter.setBrush(gradient)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.drawRoundedRect(QRectF(self.rect()), 20, 20)
-        frame = self.movie.currentPixmap() if self.movie else self.poster
+        key = (self.width(), self.height(), self.devicePixelRatioF(), dark)
+        if getattr(self, '_sky_key', None) != key:
+            self._sky = landscape(*key)
+            self._sky_key = key
+        painter.drawPixmap(0, 0, self._sky)
+        frame = self.movie.currentPixmap()
         if getattr(self, 'animation_error', ''):
             painter.setPen(QColor('#b43f57'))
             painter.drawText(self.rect().adjusted(0, 0, -12, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self.animation_error)
         elif not frame.isNull():
             h = min(self.height()-8, 275)
             w = h * frame.width() / frame.height()
-            right = 30 if self.compact else min(48, self.width() * .045)
+            right = min(48, self.width() * .045)
             painter.drawPixmap(QRectF(self.width()-w-right, (self.height()-h)/2, w, h),
                                frame, QRectF(frame.rect()))
         painter.end()

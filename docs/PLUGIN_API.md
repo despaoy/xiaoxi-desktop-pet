@@ -38,19 +38,18 @@ class Plugin:
 ## 稳定接口
 
 - `ctx.get(key, default)` / `ctx.set(key, value)`：按插件 ID 隔离的 JSON 设置，SQLite 持久化。
-- `ctx.add_action(label, callback)`：加入桌宠右键菜单。
 - `ctx.add_action(label, callback, action_id='插件ID.操作ID', category='productivity', enabled=lambda: True)`：注册共享操作。label 可以是返回当前名称的函数；按钮、右键、收藏和常用快捷键共享同一操作。category 为 companion / productivity / shortcuts / usage / settings；省略时使用内置插件分类，其他插件归入设置。稳定 ID 用于保存收藏，不能随版本随意改变。旧版两参数调用仍可使用。
 - `ctx.emit(event)`：触发角色事件，例如 click、success、reminder；动作与语言插件停用时不产生效果。
 - `ctx.notify(title, body, actions=None)`：气泡和持久通知记录；actions 是 `(按钮名, 无参数回调)` 列表。
 
-- `refresh()`：面板打开时刷新。
+## 生命周期
 - `tick(now)`：每秒回调，now 为本机 datetime。请保持快速，不做阻塞网络请求。
 - `command(text)`：返回字符串表示已处理；返回 None 让下一个插件处理。
 - `shutdown()`：退出时收尾。
 
 `ctx.app` 属于内部接口，内置插件用它访问统计和窗口；外部插件应优先使用稳定接口。
 插件按目录名排序加载，命令由第一个匹配者处理。API 版本不匹配时不加载。
-加载错误不会阻止其他插件启动；tick 异常会停止该插件后续回调，错误写入日志。
+加载错误不会阻止其他插件启动；tick 遇到 SQLite 忙或锁定时等待 5 秒再试，其他异常会停止该插件后续回调并记录日志。
 启用/停用和新代码在重启时生效，暂不支持模块热卸载。
 
 ## AI 插件接入建议

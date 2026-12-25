@@ -40,14 +40,13 @@ class RendererErrorTests(unittest.TestCase):
         from desktop_pet.app import App
         app = App.__new__(App)
         app.renderer = host = Mock()
-        app.pet = Mock()
         app.show_renderer_failure = Mock()
         host.events.return_value = [{'event': 'error', 'stage': 'decode', 'message': 'wave.webp'}]
         app.poll_renderer()
         self.assertIsNone(app.renderer)
         host.close.assert_called_once()
-        app.pet.withdraw.assert_called_once()
-        app.pet.deiconify.assert_not_called()
+        self.assertEqual(app.renderer_stage, '失败')
+        self.assertFalse(hasattr(app, 'pet'))
         app.show_renderer_failure.assert_called_once_with('decode', 'wave.webp', 'wave.webp')
 
     def test_broken_pipe_is_reported(self):

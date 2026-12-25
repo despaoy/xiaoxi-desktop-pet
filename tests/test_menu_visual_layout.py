@@ -13,7 +13,7 @@ except ImportError:
 
 from desktop_pet.action_usage import ELIGIBLE_IDS
 from desktop_pet.actions import CATEGORIES
-from desktop_pet.menu import QuickButton, draw_menu_icon
+from desktop_pet.menu import LIGHT, QuickButton, draw_menu_icon
 from desktop_pet.menu_style import display_scale, layout_width, shortcut_presentation, wrap_label
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +46,8 @@ class PresentationTests(unittest.TestCase):
 
     def test_every_recommended_builtin_has_a_meaningful_visible_label(self):
         expected = {
-            'companion.idle': '显示桌宠', 'productivity.focus': '开始专注',
+            'companion.idle': '回到待机', 'companion.wave': '挥手问好',
+            'companion.nod': '轻轻点头', 'companion.think': '想一想', 'productivity.focus': '开始专注',
             'productivity.reminder': '添加提醒', 'productivity.todo': '添加待办',
             'shortcuts.mute': '静音切换', 'shortcuts.volume_up': '音量增加',
             'shortcuts.volume_down': '音量降低', 'usage.today': '今日排行',
@@ -94,7 +95,7 @@ assert Image is None
         measure = lambda text: len(text) * 12
         labels = ('继续专注', '轻轻放松', '看看周围')
         width = layout_width(measure, labels, ('动作与互动',), 1, 1920)
-        budget = (width - 40) // 3 - 34
+        budget = (width - 34) // 3 - 28
         self.assertGreaterEqual(budget, max(map(measure, labels)))
         wider = layout_width(measure, ('开始 45 分钟专注',), ('动作与互动',), 1, 1920)
         self.assertGreater(wider, width)
@@ -104,10 +105,11 @@ assert Image is None
         title = '一个很长但包含重要含义的新动作'
         width = layout_width(measure, (title,), ('动作与互动',), 1, 220)
         self.assertEqual(width, 204)
-        lines = wrap_label(title, measure, (width - 40) // 3 - 34)
+        budget = (width - 34) // 3 - 28
+        lines = wrap_label(title, measure, budget)
         self.assertEqual(''.join(lines), title)
         self.assertGreater(len(lines), 1)
-        self.assertTrue(all(measure(line) <= 20 for line in lines))
+        self.assertTrue(all(measure(line) <= budget for line in lines))
 
     def test_wrap_handles_empty_and_too_narrow_budget_without_ellipsis(self):
         measure = lambda text: len(text) * 12
@@ -170,21 +172,22 @@ class ActualCjkMetricsTests(unittest.TestCase):
             font = ImageFont.truetype(str(CJK_FONT), round(12 * scale), index=2)
             measure = font.getlength
             width = layout_width(measure, labels, categories, scale, 3840)
-            cell_width = (width - round(40 * scale)) // 3
-            budget = cell_width - round(34 * scale)
+            cell_width = (width - round(34 * scale)) // 3
+            budget = cell_width - round(28 * scale)
             for label in labels:
                 with self.subTest(scale=scale, label=label):
                     self.assertLessEqual(measure(label), budget)
                     lines = wrap_label(label, measure, budget)
                     self.assertEqual(lines, [label])
                     canvas = CanvasRecorder()
+                    canvas.palette = LIGHT
                     canvas.scale = scale
                     canvas.font = SimpleNamespace(measure=measure)
                     canvas.hover = False
                     canvas.lines = lines
                     canvas.icon_name = 'clock'
-                    canvas.winfo_width = lambda: cell_width
-                    canvas.winfo_height = lambda: round(34 * scale)
+                    canvas.winfo_width = lambda w=cell_width: w
+                    canvas.winfo_height = lambda s=scale: round(34 * s)
                     QuickButton._draw(canvas)
                     self.assertEqual(len(canvas.texts), 1)
                     (x, _), options = canvas.texts[0]
@@ -210,12 +213,32 @@ class PortraitAssetTests(unittest.TestCase):
         # Evaluate just declarative data assignments, never run PyInstaller.
         tree = ast.parse((ROOT / 'XiaoXi.spec').read_text(encoding='utf-8'))
         selected = [node for node in tree.body if isinstance(node, ast.Assign)
-                    and any(isinstance(target, ast.Name) and target.id in ('root', 'datas') for target in node.targets)]
+                    and any(isinstance(target, ast.Name) and target.id in ('root', 'previews', 'datas') for target in node.targets)]
         namespace = {'Path': Path, 'SPECPATH': str(ROOT)}
         exec(compile(ast.Module(body=selected, type_ignores=[]), 'packaging-data', 'exec'), namespace)
-        asset = ROOT / 'assets/ui/menu-portrait-lavender.png'
-        self.assertTrue(any(asset.is_relative_to(Path(source)) and destination == 'assets/ui'
-                            for source, destination in namespace['datas']))
+        data = [(Path(source), dest) for source, dest in namespace['datas']]
+        ui = {src.name for src, dest in data if dest == 'assets/ui'}
+        self.assertEqual(ui, {'app-icon.ico', 'app-icon.png', 'menu-portrait-lavender.png',
+                              'check.svg', 'expand.svg', 'motion-previews.zip'})
+        # A clean checkout has no generated previews until the spec runs.
+        archive = ROOT / 'build/motion-previews.zip'
+        self.assertIn((archive, 'assets/ui'), data)
+        self.assertTrue(all(src.exists() for src, _ in data if src != archive))
+        if archive.exists():
+            from zipfile import ZipFile
+            from desktop_pet.services.motion import CLIPS
+            with ZipFile(archive) as previews:
+                self.assertIsNone(previews.testzip())
+                self.assertEqual(set(previews.namelist()),
+                                 {key + ext for key in CLIPS for ext in ('.png', '.webp', '.json')})
+        for source, dest in data:
+            if dest.startswith('plugins'):
+                self.assertTrue(source.is_file())
+                self.assertNotIn('__pycache__', source.parts)
+                self.assertNotIn(source.suffix.lower(), ('.pyc', '.pyo'))
+        for name in ('usage', 'shortcuts', 'productivity', 'companion'):
+            files = {src.name for src, dest in data if dest == f'plugins/{name}'}
+            self.assertTrue({'plugin.py', 'plugin.json'} <= files)
 
 
 if __name__ == '__main__':

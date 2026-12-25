@@ -89,6 +89,16 @@ class UsageGroupingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.store.usage_total('2026-12-12')
 
+    def test_measured_hours_skip_old_totals_and_hidden_apps(self):
+        day = '2026-10-19'
+        self.store.add_usage(day, 'chrome', 400)
+        self.assertEqual(self.store.usage_hours([day]), {})
+        for key in ('chrome', 'PickerHost.exe'):
+            self.store.add_usage_intervals(key, [(day, 9, 2), (day, 10, 1)], hourly=True)
+        hours = self.store.usage_hours([day])[day]
+        self.assertEqual(hours[9:11], [2, 1])
+        self.assertEqual(sum(hours), 3)
+
     def test_interrupted_midnight_write_leaves_neither_half_committed(self):
         def intervals():
             yield '2026-12-11', 0.5

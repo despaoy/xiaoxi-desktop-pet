@@ -30,16 +30,25 @@ class Plugin:
     def tick(self, now):
         self.respond()
 
-    def respond(self, event=None):
+    def respond(self, event=None, *, check=False):
         app = self.ctx.app
         host = getattr(app, 'renderer', None)
-        if not host or not host.ready:
-            return
-        if getattr(app, 'pet_hidden', False):
+        hidden = getattr(app, 'pet_hidden', False) or getattr(app, 'pet_occluded', False)
+        if hidden or not host or not host.ready:
+            reason = '角色已隐藏或被全屏遮挡' if hidden else '渲染器未就绪'
+            if check:
+                return reason
+            self.motion.note(event, reason)
             self.motion.suspend()
             return
         state = app.renderer_context()
-        clip = self.motion.decide(state, platform_win.idle_seconds(), platform_win.unlocked(), event)
+        presence = getattr(app, 'presence', None)
+        if presence:
+            state = dict(state, ambient_quiet=presence.quiet, activity=getattr(presence, 'activity', ''))
+        idle, unlocked = platform_win.idle_seconds(), platform_win.unlocked()
+        if check:
+            return self.motion.event_reason(event, state, idle, unlocked)
+        clip = self.motion.decide(state, idle, unlocked, event)
         if clip:
             host.state(clip=clip)
 

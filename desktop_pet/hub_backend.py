@@ -13,9 +13,14 @@ import tempfile
 import uuid
 
 from desktop_pet import platform_win, apps
+from desktop_pet.services.timer import TimerService
+from desktop_pet.windowing import pet_margins
 from desktop_pet.usage_views import current_screen_entries, screen_records
 from desktop_pet.reminders import REPEAT_LABELS, next_due, repeat_kind
 from desktop_pet.shortcut_links import scene_ids
+
+
+DESKTOP_OPTIONS = ('snap', 'fullscreen', 'smooth', 'passthrough')
 
 
 class HubBackend:
@@ -69,9 +74,8 @@ class HubBackend:
             today = datetime.now().date()
             days = [(today - timedelta(days=offset)).isoformat()
                     for offset in reversed(range(self.days))]
-            for day, rows in store.usage_days(days).items():
-                if entries is not None:
-                    rows = screen_records(rows, entries)
+            for day, records in store.usage_days(days).items():
+                rows = screen_records(records, entries) if entries is not None else records
                 result['daily'].append({'day': day, 'seconds': sum(r.seconds for r in rows)})
                 for row in rows:
                     item = totals.setdefault(row.id, {'id': row.id, 'display': row.display,
@@ -104,31 +108,38 @@ class HubBackend:
             startup = platform_win.startup_enabled()
         except Exception:
             startup = None
+        now = datetime.now()
+        today = now.date().isoformat()
+        todos = store.get('plugin.productivity.todos', [])
         value = {
-            'version': 1, 'now': datetime.now().isoformat(),
+            'version': 1, 'now': now.isoformat(),
             'timer': store.get('plugin.productivity.timer'),
+            'timer_options': TimerService.read_options(store),
             'timer_revision': store.get('plugin.productivity.timer_revision', 0),
             'focused': bool(app.focused), 'dnd': bool(store.get('dnd', False)),
-            'todos': store.get('plugin.productivity.todos', []),
+            'todos': todos,
             'reminders': store.get('plugin.productivity.reminders', []),
             'shortcuts': store.get('plugin.shortcuts.items', []),
             'actions': actions, 'favorites': app.favorite_ids(), 'usage': self._usage(),
             'settings': {'behavior': store.get('pet.behavior', {}),
                          'speech': store.get('companion.speech', True),
                          'drag_mode': store.get('pet.drag_mode', 'free'),
+                         'desktop': {k: store.get('pet.' + k, True) for k in DESKTOP_OPTIONS},
                          'pet_visible': not app.pet_hidden, 'scale': getattr(app, 'renderer_scale', .8),
-                         'double_click': store.get('navigation.double_click', 'companion.idle'),
+                         'double_click': store.get('navigation.double_click', 'companion.wave'),
                          'favorite_hotkeys': store.get('navigation.favorite_hotkeys', False),
                          'startup': startup, 'renderer_mode': bool(getattr(app, 'renderer_mode', False)),
                          'hotkey_registered': bool(getattr(hotkey, 'registered', False)),
                          'favorite_hotkeys_active': bool(getattr(hotkey, 'favorite_hotkeys', False)),
                          'favorite_registered': list(getattr(hotkey, 'favorite_registered', ()))},
             'plugins': plugins, 'history': list(getattr(app, 'history', [])),
-            'summary': {'focus_minutes': store.event_sum(datetime.now().date().isoformat(), 'focus_planned_minutes'),
-                        'completed_todos': sum(1 for row in store.get('plugin.productivity.todos', []) if (row.get('completed') or '').startswith(datetime.now().date().isoformat()))},
+            'summary': {'focus_minutes': store.event_sum(today, 'focus_planned_minutes'),
+                        'completed_todos': sum(1 for row in todos if (row.get('completed') or '').startswith(today))},
             'language': {'events': {key: value.get('lines', []) for key, value in data.get('events', {}).items()},
                          'actions': data.get('actions', {})},
         }
+        if getattr(app, 'workbench', None):
+            value.update(app.workbench.snapshot())
         # Assert the adapter never leaks callback/widget objects into IPC.
         return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
 
@@ -137,207 +148,25 @@ class HubBackend:
             raise ValueError('无效操作格式')
         p = payload or {}
         app, store = self.app, self.app.store
+        if getattr(app, 'workbench', None) and command.partition('.')[0] in app.workbench.parts:
+            return app.workbench.execute(command, p)
         if 'timer_revision' in p and (command.startswith('timer.') or
                 (command == 'action.invoke' and p.get('id') in ('productivity.focus', 'productivity.stop'))):
             revision = p['timer_revision']
             if type(revision) is not int or revision != store.get('plugin.productivity.timer_revision', 0):
                 raise ValueError('计时已发生变化，请确认当前状态后再操作')
         if command == 'action.invoke':
-            key = self.text(p.get('id'), '操作', 200)
-            # Keep the Qt transport's direct OS result and shared registry gating.
-            if key in ('shortcuts.mute', 'shortcuts.volume_up', 'shortcuts.volume_down', 'shortcuts.lock'):
-                action = app.registry.items.get(key)
-                if action is None or not app.registry.available(action):
-                    raise ValueError('此操作当前不可用，请检查插件状态。')
-                result = platform_win.system_action(key.split('.', 1)[1])
-                app.registry.note_invoked(key)
-                return result
-            return app.registry.invoke(key)
+            return app.registry.invoke(self.text(p.get('id'), '操作', 200))
         if command.startswith('timer.'):
-            plugin = self.plugin('productivity')
-            used_focus = False
-            if command == 'timer.start':
-                plugin.start_focus(self.number(p.get('minutes', 25), 1, 240))
-                used_focus = True
-            elif command in ('timer.pause', 'timer.resume'):
-                timer = plugin.timer.current
-                if not timer:
-                    raise ValueError('当前没有计时')
-                # Intent, not blind toggle: repeat clicks must not undo themselves.
-                desired = command == 'timer.pause'
-                if bool(timer.get('paused')) != desired:
-                    plugin.toggle_pause()
-                    used_focus = True
-            elif command == 'timer.stop':
-                plugin.stop_focus()
-            elif command == 'timer.break':
-                plugin.start_break()
-            else:
-                raise ValueError('未知计时操作')
-            if used_focus:
-                app.registry.note_invoked('productivity.focus')
-            return '计时已更新'
+            return self._timer_command(command, p)
         if command.startswith('todo.'):
-            plugin = self.plugin('productivity')
-            rows = plugin.ctx.get('todos', [])
-            if command == 'todo.save':
-                title = self.text(p.get('title'), '待办', 300)
-                if p.get('id'):
-                    self._row(rows, p['id'])['title'] = title
-                else:
-                    rows.append({'id': uuid.uuid4().hex, 'title': title, 'done': False, 'completed': None})
-            elif command == 'todo.toggle':
-                row = self._row(rows, p.get('id'))
-                done = self.boolean(p.get('done'))
-                was_done = bool(row.get('done'))
-                row.update(done=done, completed=(row.get('completed') or datetime.now().isoformat()) if done else None)
-            elif command == 'todo.delete':
-                self._row(rows, p.get('id'))
-                rows = [row for row in rows if row['id'] != p['id']]
-            else:
-                raise ValueError('未知待办操作')
-            plugin.ctx.set('todos', rows)
-            if command == 'todo.toggle' and done and not was_done:
-                plugin.ctx.emit('success')
-            if command == 'todo.save' and not p.get('id'):
-                app.registry.note_invoked('productivity.todo')
-            return '待办已更新'
+            return self._todo_command(command, p)
         if command.startswith('reminder.'):
-            plugin = self.plugin('productivity')
-            rows = plugin.ctx.get('reminders', [])
-            if command == 'reminder.save':
-                title = self.text(p.get('title'), '提醒', 300)
-                interval = self.number(p.get('interval', 0), 0, 525600)
-                repeat = p.get('repeat', 'interval' if interval else 'none')
-                if repeat not in REPEAT_LABELS:
-                    raise ValueError('请选择有效重复规则')
-                if repeat == 'interval' and interval < 1:
-                    raise ValueError('重复间隔至少为1分钟')
-                if repeat != 'interval':
-                    interval = 0
-                if p.get('due'):
-                    due = datetime.fromisoformat(self.text(p['due'], '时间', 80))
-                    if due.tzinfo is not None:
-                        raise ValueError('请使用本机时间，不包含时区后缀')
-                    self.number((due - datetime.now()).total_seconds() / 60, .001, 525600)
-                else:
-                    minutes = self.number(p.get('minutes'), .001, 525600)
-                    due = datetime.now() + timedelta(minutes=minutes)
-                row = self._row(rows, p['id']) if p.get('id') else {'id': uuid.uuid4().hex}
-                if repeat == 'weekdays':
-                    while due.weekday() >= 5:
-                        due += timedelta(days=1)
-                if row.pop('schedule_error', False):
-                    row['paused'] = False
-                row.update(title=title, due=due.isoformat(), interval=interval, repeat=repeat, done=False)
-                if not p.get('id'):
-                    rows.append(row)
-            elif command == 'reminder.paused':
-                row = self._row(rows, p.get('id'))
-                paused = self.boolean(p.get('paused'))
-                if row.get('schedule_error'):
-                    raise ValueError('请先编辑并保存有效的提醒时间')
-                if row.get('done'):
-                    raise ValueError('已完成的提醒请编辑时间后重新保存')
-                if not paused and datetime.fromisoformat(row['due']) <= datetime.now():
-                    if repeat_kind(row) == 'none':
-                        raise ValueError('此提醒已过期，请编辑新的提醒时间')
-                    row['due'] = next_due(row, datetime.now()).isoformat()
-                row['paused'] = paused
-            elif command == 'reminder.delete':
-                self._row(rows, p.get('id'))
-                rows = [row for row in rows if row['id'] != p['id']]
-            elif command == 'reminder.snooze':
-                row = self._row(rows, p.get('id'))
-                # A separate one-shot preserves the repeating reminder schedule.
-                rows.append({'id': uuid.uuid4().hex, 'title': row['title'],
-                             'due': (datetime.now() + timedelta(minutes=5)).isoformat(), 'interval': 0, 'done': False})
-            else:
-                raise ValueError('未知提醒操作')
-            plugin.ctx.set('reminders', rows)
-            if command == 'reminder.save' and not p.get('id'):
-                app.registry.note_invoked('productivity.reminder')
-            return '提醒已更新'
+            return self._reminder_command(command, p)
         if command.startswith('shortcut.'):
-            plugin = self.plugin('shortcuts')
-            rows = plugin.items()
-            if command == 'shortcut.launch':
-                return plugin.launch(self._row(rows, p.get('id')))
-            if command == 'shortcut.save':
-                name = self.text(p.get('name'), '名称', 120)
-                target = p.get('target', '')
-                kind = p.get('kind', '入口')
-                if kind not in ('入口', '场景'):
-                    raise ValueError('未知入口类型')
-                if kind == '场景':
-                    available = {row['id']: row for row in rows if row['kind'] == '入口'}
-                    ids = p.get('entry_ids')
-                    if ids is None:
-                        target = self.text(target, '目标', 4096)
-                        names = [n.strip() for n in re.split('[,，]', target) if n.strip()]
-                        if any(n not in {r['name'] for r in available.values()} for n in names):
-                            raise ValueError('场景只能包含已有快捷入口')
-                        ids = scene_ids({'target': target}, rows)
-                    if not isinstance(ids, list) or not ids or any(not isinstance(k, str) or k not in available for k in ids):
-                        raise ValueError('请选择已有快捷入口')
-                    ids = list(dict.fromkeys(ids))
-                    target = ', '.join(available[k]['name'] for k in ids)
-                else:
-                    target = self.text(target, '目标', 4096)
-                # Resolve old name references before an entry is renamed.
-                for scene in rows:
-                    if scene['kind'] == '场景':
-                        scene['entry_ids'] = scene_ids(scene, rows)
-                if p.get('id'):
-                    row = self._row(rows, p['id'])
-                    row.update(name=name, target=target, kind=kind)
-                else:
-                    row = {'id': uuid.uuid4().hex, 'name': name, 'target': target, 'kind': kind}
-                    rows.append(row)
-                if kind == '场景':
-                    row['entry_ids'] = ids
-            elif command == 'shortcut.delete':
-                self._row(rows, p.get('id'))
-                rows = [row for row in rows if row['id'] != p['id']]
-            else:
-                raise ValueError('未知快捷操作')
-            plugin.save(rows)
-            return '快捷入口已更新'
+            return self._shortcut_command(command, p)
         if command.startswith('usage.'):
-            plugin = self.plugin('usage')
-            if command == 'usage.range':
-                if type(p.get('days')) is not int or p['days'] not in (1, 7, 30):
-                    raise ValueError('统计范围仅支持 1、7、30 天')
-                self.days = p['days']
-            elif command == 'usage.scope':
-                if p.get('scope') not in ('all', 'screen'):
-                    raise ValueError('请选择全部记录或屏幕上的应用')
-                store.set('usage.view', p['scope'])
-            elif command == 'usage.enabled':
-                plugin.ctx.set('enabled', self.boolean(p.get('enabled')))
-                plugin.last_app = None
-                plugin.continuous = 0
-            elif command in ('usage.category', 'usage.limit'):
-                key = self.text(p.get('id'), '应用', 400)
-                # Only a displayed, known canonical id may be modified.
-                if key not in {row['id'] for row in self._usage()['records']}:
-                    raise ValueError('应用不在当前统计中，请刷新后再试')
-                if command == 'usage.category':
-                    values = plugin.ctx.get('categories', {}) or {}
-                    category = self.text(p.get('category'), '分类', 40)
-                    category = apps.LABEL_TO_CATEGORY.get(category, category)
-                    if category not in apps.CATEGORIES:
-                        raise ValueError('请选择已有分类')
-                    values[key] = category
-                    plugin.ctx.set('categories', values)
-                else:
-                    plugin.set_limit(key, self.number(p.get('minutes'), 0, 1440))
-            elif command == 'usage.break':
-                plugin.ctx.set('break_minutes', self.number(p.get('minutes'), 0, 1440))
-                plugin.continuous = 0
-            else:
-                raise ValueError('未知统计操作')
-            return '统计设置已更新'
+            return self._usage_command(command, p)
         if command.startswith('settings.'):
             return self._settings(command, p)
         if command == 'plugin.enabled':
@@ -401,6 +230,206 @@ class HubBackend:
             return None
         raise ValueError('不支持的操作：' + command)
 
+    def _timer_command(self, command, p):
+        app = self.app
+        plugin = self.plugin('productivity')
+        used_focus = False
+        if command == 'timer.configure':
+            plugin.timer.configure({k: v for k, v in p.items() if k != 'timer_revision'})
+            return '常用时长已保存'
+        if command == 'timer.adjust':
+            plugin.timer.adjust(p.get('delta'), p.get('timer_revision'))
+            return '本轮时长已调整'
+        if command == 'timer.start':
+            plugin.start_focus(p.get('minutes', plugin.timer.options['focus']))
+            used_focus = True
+        elif command in ('timer.pause', 'timer.resume'):
+            timer = plugin.timer.current
+            if not timer:
+                raise ValueError('当前没有计时')
+            # Intent, not blind toggle: repeat clicks must not undo themselves.
+            desired = command == 'timer.pause'
+            if bool(timer.get('paused')) != desired:
+                plugin.toggle_pause()
+                used_focus = True
+        elif command == 'timer.stop':
+            plugin.stop_focus()
+        elif command == 'timer.break':
+            plugin.start_break(minutes=self.number(p.get('minutes', plugin.timer.options['break']), 1, 60))
+        else:
+            raise ValueError('未知计时操作')
+        if used_focus:
+            app.registry.note_invoked('productivity.focus')
+        return '计时已更新'
+
+    def _todo_command(self, command, p):
+        app = self.app
+        plugin = self.plugin('productivity')
+        rows = plugin.ctx.get('todos', [])
+        if command == 'todo.save':
+            title = self.text(p.get('title'), '待办', 300)
+            if p.get('id'):
+                self._row(rows, p['id'])['title'] = title
+            else:
+                rows.append({'id': uuid.uuid4().hex, 'title': title, 'done': False, 'completed': None})
+        elif command == 'todo.toggle':
+            row = self._row(rows, p.get('id'))
+            done = self.boolean(p.get('done'))
+            was_done = bool(row.get('done'))
+            row.update(done=done, completed=(row.get('completed') or datetime.now().isoformat()) if done else None)
+        elif command == 'todo.delete':
+            self._row(rows, p.get('id'))
+            rows = [row for row in rows if row['id'] != p['id']]
+        else:
+            raise ValueError('未知待办操作')
+        plugin.ctx.set('todos', rows)
+        if command == 'todo.toggle' and done and not was_done:
+            plugin.ctx.emit('success')
+        if command == 'todo.save' and not p.get('id'):
+            app.registry.note_invoked('productivity.todo')
+        return '待办已更新'
+
+    def _reminder_command(self, command, p):
+        app = self.app
+        plugin = self.plugin('productivity')
+        rows = plugin.ctx.get('reminders', [])
+        if command == 'reminder.save':
+            title = self.text(p.get('title'), '提醒', 300)
+            interval = self.number(p.get('interval', 0), 0, 525600)
+            repeat = p.get('repeat', 'interval' if interval else 'none')
+            if repeat not in REPEAT_LABELS:
+                raise ValueError('请选择有效重复规则')
+            if repeat == 'interval' and interval < 1:
+                raise ValueError('重复间隔至少为1分钟')
+            if repeat != 'interval':
+                interval = 0
+            if p.get('due'):
+                due = datetime.fromisoformat(self.text(p['due'], '时间', 80))
+                if due.tzinfo is not None:
+                    raise ValueError('请使用本机时间，不包含时区后缀')
+                self.number((due - datetime.now()).total_seconds() / 60, .001, 525600)
+            else:
+                minutes = self.number(p.get('minutes'), .001, 525600)
+                due = datetime.now() + timedelta(minutes=minutes)
+            row = self._row(rows, p['id']) if p.get('id') else {'id': uuid.uuid4().hex}
+            if repeat == 'weekdays':
+                while due.weekday() >= 5:
+                    due += timedelta(days=1)
+            if row.pop('schedule_error', False):
+                row['paused'] = False
+            row.update(title=title, due=due.isoformat(), interval=interval, repeat=repeat, done=False)
+            if not p.get('id'):
+                rows.append(row)
+        elif command == 'reminder.paused':
+            row = self._row(rows, p.get('id'))
+            paused = self.boolean(p.get('paused'))
+            if row.get('schedule_error'):
+                raise ValueError('请先编辑并保存有效的提醒时间')
+            if row.get('done'):
+                raise ValueError('已完成的提醒请编辑时间后重新保存')
+            if not paused and datetime.fromisoformat(row['due']) <= datetime.now():
+                if repeat_kind(row) == 'none':
+                    raise ValueError('此提醒已过期，请编辑新的提醒时间')
+                row['due'] = next_due(row, datetime.now()).isoformat()
+            row['paused'] = paused
+        elif command == 'reminder.delete':
+            self._row(rows, p.get('id'))
+            rows = [row for row in rows if row['id'] != p['id']]
+        elif command == 'reminder.snooze':
+            row = self._row(rows, p.get('id'))
+            # A separate one-shot preserves the repeating reminder schedule.
+            rows.append({'id': uuid.uuid4().hex, 'title': row['title'],
+                         'due': (datetime.now() + timedelta(minutes=5)).isoformat(), 'interval': 0, 'done': False})
+        else:
+            raise ValueError('未知提醒操作')
+        plugin.ctx.set('reminders', rows)
+        if command == 'reminder.save' and not p.get('id'):
+            app.registry.note_invoked('productivity.reminder')
+        return '提醒已更新'
+
+    def _shortcut_command(self, command, p):
+        plugin = self.plugin('shortcuts')
+        rows = plugin.items()
+        if command == 'shortcut.launch':
+            return plugin.launch(self._row(rows, p.get('id')))
+        if command == 'shortcut.save':
+            name = self.text(p.get('name'), '名称', 120)
+            target = p.get('target', '')
+            kind = p.get('kind', '入口')
+            if kind not in ('入口', '场景'):
+                raise ValueError('未知入口类型')
+            if kind == '场景':
+                available = {row['id']: row for row in rows if row['kind'] == '入口'}
+                ids = p.get('entry_ids')
+                if ids is None:
+                    target = self.text(target, '目标', 4096)
+                    names = [n.strip() for n in re.split('[,，]', target) if n.strip()]
+                    if not set(names).issubset(r['name'] for r in available.values()):
+                        raise ValueError('场景只能包含已有快捷入口')
+                    ids = scene_ids({'target': target}, rows)
+                if not isinstance(ids, list) or not ids or any(not isinstance(k, str) or k not in available for k in ids):
+                    raise ValueError('请选择已有快捷入口')
+                ids = list(dict.fromkeys(ids))
+                target = ', '.join(available[k]['name'] for k in ids)
+            else:
+                target = self.text(target, '目标', 4096)
+            # Resolve old name references before an entry is renamed.
+            for scene in rows:
+                if scene['kind'] == '场景':
+                    scene['entry_ids'] = scene_ids(scene, rows)
+            if p.get('id'):
+                row = self._row(rows, p['id'])
+                row.update(name=name, target=target, kind=kind)
+            else:
+                row = {'id': uuid.uuid4().hex, 'name': name, 'target': target, 'kind': kind}
+                rows.append(row)
+            if kind == '场景':
+                row['entry_ids'] = ids
+        elif command == 'shortcut.delete':
+            self._row(rows, p.get('id'))
+            rows = [row for row in rows if row['id'] != p['id']]
+        else:
+            raise ValueError('未知快捷操作')
+        plugin.save(rows)
+        return '快捷入口已更新'
+
+    def _usage_command(self, command, p):
+        store = self.app.store
+        plugin = self.plugin('usage')
+        if command == 'usage.range':
+            if type(p.get('days')) is not int or p['days'] not in (1, 7, 30):
+                raise ValueError('统计范围仅支持 1、7、30 天')
+            self.days = p['days']
+        elif command == 'usage.scope':
+            if p.get('scope') not in ('all', 'screen'):
+                raise ValueError('请选择全部记录或屏幕上的应用')
+            store.set('usage.view', p['scope'])
+        elif command == 'usage.enabled':
+            plugin.ctx.set('enabled', self.boolean(p.get('enabled')))
+            plugin.last_app = None
+            plugin.continuous = 0
+        elif command in ('usage.category', 'usage.limit'):
+            key = self.text(p.get('id'), '应用', 400)
+            # Only a displayed, known canonical id may be modified.
+            if key not in {row['id'] for row in self._usage()['records']}:
+                raise ValueError('应用不在当前统计中，请刷新后再试')
+            if command == 'usage.category':
+                values = plugin.ctx.get('categories', {}) or {}
+                category = self.text(p.get('category'), '分类', 40)
+                category = apps.LABEL_TO_CATEGORY.get(category, category)
+                if category not in apps.CATEGORIES:
+                    raise ValueError('请选择已有分类')
+                values[key] = category
+                plugin.ctx.set('categories', values)
+            else:
+                plugin.set_limit(key, self.number(p.get('minutes'), 0, 1440))
+        elif command == 'usage.break':
+            plugin.ctx.set('break_minutes', self.number(p.get('minutes'), 0, 1440))
+            plugin.continuous = 0
+        else:
+            raise ValueError('未知统计操作')
+        return '统计设置已更新'
+
     def _settings(self, command, p):
         app, store = self.app, self.app.store
         if command == 'settings.focused':
@@ -408,12 +437,8 @@ class HubBackend:
         elif command == 'settings.dnd':
             enabled = self.boolean(p.get('enabled'))
             dnd_changed = enabled != bool(store.get('dnd', False))
-            app.notifications.set_dnd(enabled)
-            if enabled and app.bubble:
-                app.bubble.destroy()
-                app.bubble = None
-                if app.renderer and app.renderer.ready:
-                    app.renderer.state(notificationBusy=False, speechMs=0)
+            from desktop_pet.navigation import apply_dnd
+            apply_dnd(app, enabled)
             if dnd_changed:
                 app.registry.note_invoked('settings.dnd')
         elif command == 'settings.speech':
@@ -432,6 +457,15 @@ class HubBackend:
             values = store.get('pet.behavior', {})
             values[key] = self.boolean(p.get('enabled'))
             store.set('pet.behavior', values)
+        elif command == 'settings.desktop':
+            key = p.get('key')
+            if key not in DESKTOP_OPTIONS:
+                raise ValueError('未知桌面交互选项')
+            enabled = self.boolean(p.get('enabled'))
+            store.set('pet.' + key, enabled)
+            # Fullscreen detection runs in the host, independent of a live renderer.
+            if key != 'fullscreen' and app.renderer and app.renderer.ready:
+                app.renderer.state(**{key: enabled})
         elif command == 'settings.drag_mode':
             mode = p.get('mode')
             if mode not in ('free', 'shift', 'locked'):
@@ -446,20 +480,15 @@ class HubBackend:
                 raise ValueError('此大小设置仅适用于 WebP 角色')
             value = self.number(p.get('scale'), .5, 1.25)
             old_w, old_h = app.pet_width, app.pet_height
-            previous_scale = app.renderer_scale
-            try:
-                app.renderer_scale = value
-                new_w, new_h = app.renderer_size()
-            finally:
-                app.renderer_scale = previous_scale
+            new_w, new_h = app.renderer_size(value)
             # Keep the feet anchored in Qt logical coordinates, even on a left-hand screen.
-            new_x = app.pet_x + (old_w - new_w) // 2
-            new_y = app.pet_y + old_h - new_h
+            new_x = app.pet_x + old_w // 2 - new_w // 2
+            new_y = (app.pet_y + old_h - pet_margins(old_w, old_h)[3]
+                     - new_h + pet_margins(new_w, new_h)[3])
             store.write_batch({'live2d.scale': value, 'pet_position': [new_x, new_y]})
             app.renderer_scale = value
             app.pet_width, app.pet_height = new_w, new_h
             app.pet_x, app.pet_y = new_x, new_y
-            app.pet.geometry(f'{new_w}x{new_h}+{new_x}+{new_y}')
             if app.renderer:
                 app.renderer.resize((new_w, new_h), (new_x, new_y))
         elif command == 'settings.favorites':

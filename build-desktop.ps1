@@ -43,7 +43,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw '构建暂存目录含个人数据或链接；请保留备份后选择干净目录。' }
     & $Python -m PyInstaller --noconfirm --clean --distpath $staging --workpath (Join-Path $root 'build\pyinstaller') XiaoXi.spec
     if ($LASTEXITCODE -ne 0) { throw "打包失败（exit $LASTEXITCODE），当前应用保持可用。" }
-    $package = Assert-ProjectPath (Join-Path $staging 'XiaoXi')
     & $Python tools/release_safety.py $package --require-output
     if ($LASTEXITCODE -ne 0) { throw '新包发布检查失败，当前安装与个人数据保持原状。' }
     $target = Assert-ProjectPath (Join-Path $root 'dist\XiaoXi')

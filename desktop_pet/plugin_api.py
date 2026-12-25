@@ -8,6 +8,31 @@ from pathlib import Path
 API_VERSION = 1
 
 
+def plugin_entry(manifest, info):
+    plugin_id = info['id']
+    if not isinstance(plugin_id, str) or not plugin_id.strip():
+        raise ValueError('无效插件 ID')
+    if info.get('api_version') != API_VERSION:
+        raise ValueError('插件 API 版本不兼容')
+    source = (manifest.parent / info.get('entry', 'plugin.py')).resolve()
+    if not source.is_relative_to(manifest.parent.resolve()):
+        raise ValueError('插件入口必须位于插件目录')
+    if not source.is_file():
+        raise FileNotFoundError(source)
+    return plugin_id, source
+
+
+def load_plugin_class(plugin_id, source):
+    spec = importlib.util.spec_from_file_location(f'pet_plugin_{plugin_id}', source)
+    if not spec or not spec.loader:
+        raise ValueError(f'无法加载插件入口：{source.name}')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not callable(getattr(module, 'Plugin', None)):
+        raise ValueError(f'插件缺少 Plugin 类：{plugin_id}')
+    return module.Plugin
+
+
 class PluginContext:
     def __init__(self, app, plugin_id):
         self.app = app
@@ -28,11 +53,11 @@ class PluginContext:
         self.app.notify(title, body, actions)
 
     def add_action(self, label, callback, *, action_id=None, category=None, enabled=lambda: True):
-        self.app.actions.append((label, callback))
         registry = getattr(self.app, 'registry', None)
         if registry is not None:
             from desktop_pet.actions import Action, CATEGORIES
-            return registry.add(Action(action_id or f'{self.plugin_id}.{len(self.app.actions)}',
+            self.app.plugin_action_count = getattr(self.app, 'plugin_action_count', 0) + 1
+            return registry.add(Action(action_id or f'{self.plugin_id}.{self.app.plugin_action_count}',
                 category or (self.plugin_id if self.plugin_id in CATEGORIES else 'settings'),
                 label, callback, self.plugin_id, enabled))
 
@@ -59,22 +84,15 @@ class PluginManager:
             try:
                 info = json.loads(manifest.read_text(encoding='utf-8'))
                 record.update(info)
-                plugin_id = info['id']
+                plugin_id, source = plugin_entry(manifest, info)
                 if plugin_id in seen:
                     raise ValueError('插件 ID 重复')
                 seen.add(plugin_id)
-                if info.get('api_version') != API_VERSION:
-                    raise ValueError('插件 API 版本不兼容')
                 if plugin_id in disabled:
                     record['status'] = '已停用'
                 else:
-                    source = (manifest.parent / info.get('entry', 'plugin.py')).resolve()
-                    if not source.is_relative_to(manifest.parent.resolve()):
-                        raise ValueError('插件入口必须位于插件目录')
-                    spec = importlib.util.spec_from_file_location(f'pet_plugin_{plugin_id}', source)
-                    module = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(module)
-                    plugin = module.Plugin(PluginContext(self.app, plugin_id))
+                    plugin_cls = load_plugin_class(plugin_id, source)
+                    plugin = plugin_cls(PluginContext(self.app, plugin_id))
                     self.plugins[plugin_id] = plugin
                     record['status'] = '运行中'
             except Exception as exc:

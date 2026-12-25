@@ -7,8 +7,7 @@ from unittest.mock import Mock, patch
 
 from desktop_pet.actions import Action, ActionRegistry, CATEGORIES
 from desktop_pet.action_usage import record_usage
-from desktop_pet.menu import Card, ContextMenu, QuickButton, Row, clamp_position, avoid_rectangles, popup_anchor
-from desktop_pet.navigation import Navigation
+from desktop_pet.menu import DARK, LIGHT, Card, ContextMenu, QuickButton, Row, clamp_position, avoid_rectangles, popup_anchor
 from desktop_pet.storage import Store
 
 
@@ -159,6 +158,22 @@ class MenuTkTests(unittest.TestCase):
         self.root.update()
         return menu
 
+    def test_theme_on_open_is_shared_with_flyout_and_hover(self):
+        for palette in (DARK, LIGHT):
+            with patch('desktop_pet.menu.menu_palette', return_value=palette):
+                menu = self.open()
+            self.assertEqual(menu.body.cget('bg'), palette.card)
+            self.assertEqual(menu.quick_buttons[0].cget('bg'), palette.card)
+            menu.open_submenu(menu.category_rows['companion'])
+            self.root.update()
+            self.assertEqual(menu.flyout.body.cget('bg'), palette.card)
+            row = menu.flyout.action_rows[0]
+            row.set_hover(True)
+            self.assertEqual(row.cget('bg'), palette.hover)
+            row.set_hover(False)
+            self.assertEqual(row.cget('bg'), palette.card)
+            menu.close()
+
     def test_layout_and_all_submenu_actions_are_reachable(self):
         menu = self.open()
         self.assertEqual(set(menu.category_rows), set(CATEGORIES))
@@ -284,6 +299,20 @@ class MenuTkTests(unittest.TestCase):
         self.root.after(40, self.root.quit)
         self.root.mainloop()
         self.assertEqual(errors, [])
+
+    def test_keyboard_and_menu_state(self):
+        self.app.renderer = Mock(ready=True)
+        menu = self.open()
+        self.app.renderer.state.assert_called_once_with(menuOpen=True)
+        menu.focus_force()
+        menu.event_generate('<Down>')
+        self.root.update()
+        self.assertIs(menu.focus_get(), next(iter(menu.category_rows.values())))
+        menu.event_generate('<Key-w>')
+        self.root.update()
+        self.app.renderer.state.assert_called_with(menuOpen=False)
+        self.app.show_hub.assert_called_once_with('workbench')
+        self.assertIsNone(self.app.context_popup)
 
     def test_home_callback_closes_then_opens_existing_home(self):
         menu = self.open()

@@ -64,10 +64,14 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.store.event_sum('2026-10-24', 'focus_planned_minutes'), 25)
         self.assertEqual(self.store.event_sum('2026-10-26', 'focus_planned_minutes'), 0)
 
-    def test_stale_completion_action_cannot_replace_new_timer(self):
+    def _complete_one_minute_timer(self):
         self.timer.start(1)
         self.now += timedelta(minutes=2)
         _, revision = self.timer.complete_due()
+        return revision
+
+    def test_stale_completion_action_cannot_replace_new_timer(self):
+        revision = self._complete_one_minute_timer()
         self.timer.start(25)
         before = self.timer.current
         with self.assertRaises(ValueError):
@@ -76,9 +80,7 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.state.focused)
 
     def test_stale_action_still_invalid_after_new_timer_stopped_and_restart(self):
-        self.timer.start(1)
-        self.now += timedelta(minutes=2)
-        _, revision = self.timer.complete_due()
+        revision = self._complete_one_minute_timer()
         self.timer.start(25)
         self.timer.stop()
         restarted = TimerService(self.store, self.state.set_focused, lambda: self.now)
@@ -87,9 +89,7 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(restarted.current)
 
     def test_current_completion_action_succeeds_only_once(self):
-        self.timer.start(1)
-        self.now += timedelta(minutes=2)
-        _, revision = self.timer.complete_due()
+        revision = self._complete_one_minute_timer()
         self.timer.start(5, '休息', expected_revision=revision)
         self.assertFalse(self.state.focused)
         with self.assertRaises(ValueError):
@@ -131,9 +131,15 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.store.event_sum('2026-10-24', 'focus_planned_minutes'), 1)
 
     def test_failed_notification_does_not_advance_memory_or_queue(self):
-        with patch.object(self.store, 'set', side_effect=OSError('write failed')):
-            with self.assertRaises(OSError):
-                self.notifications.publish('提醒', '一')
+        self.store.db.execute("""CREATE TRIGGER reject_history BEFORE INSERT ON settings
+            WHEN NEW.key = 'notification_history'
+            BEGIN SELECT RAISE(ABORT, 'history write failed'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'history write failed'):
+            self.notifications.publish('提醒', '一')
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'history write failed'):
+            self.notifications.publish_batch([('提醒', '二', None)], {'next_due': 'tomorrow'})
+        self.assertIsNone(self.store.get('next_due'))
+        self.assertIsNone(self.store.get('notification_history'))
         self.assertEqual(self.notifications.history, [])
         self.assertEqual(len(self.notifications.queue), 0)
 
@@ -190,7 +196,7 @@ class ServiceTests(unittest.TestCase):
         from desktop_pet.app import App
         app = App.__new__(App)
         app.state, app.notifications = self.state, self.notifications
-        app.panel, app.pet = None, object()
+        app.root = Mock()
         app.bubble = bubble = Mock()
         app.renderer = SimpleNamespace(ready=True, state=Mock())
         self.notifications.publish('提醒', '一')

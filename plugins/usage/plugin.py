@@ -1,16 +1,15 @@
 from datetime import datetime, timedelta
-import os
-import sys
 import time
 from desktop_pet import apps, platform_win
 from desktop_pet.ui import duration
+from desktop_pet.usage_views import own_executables, own_process_ids
 
 
 def split_interval(start, end):
     while start < end:
-        midnight = start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-        stop = min(end, midnight)
-        yield start.date().isoformat(), (stop-start).total_seconds()
+        boundary = start.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        stop = min(end, boundary)
+        yield start.date().isoformat(), start.hour, (stop-start).total_seconds()
         start = stop
 
 
@@ -23,26 +22,12 @@ class Plugin:
         self.continuous = 0
         saved = ctx.get('limit_alerts', {})
         self.alerted = set()
-        if isinstance(saved, dict) and isinstance(saved.get('apps'), list):
-            self.alerted = {(saved.get('day'), key) for key in saved['apps']
-                            if isinstance(key, str) and isinstance(saved.get('day'), str)}
+        if isinstance(saved, dict) and isinstance(saved.get('day'), str) and isinstance(saved.get('apps'), list):
+            self.alerted = {(saved['day'], key) for key in saved['apps'] if isinstance(key, str)}
         self.ctx.add_action('今日应用排行', lambda: ctx.app.show_usage_dashboard(), action_id='usage.today')
 
     def _self_pids(self):
-        pids = {os.getpid()}
-        renderer = getattr(self.ctx.app, 'renderer', None)
-        process = getattr(renderer, 'process', None)
-        pid = getattr(process, 'pid', None)
-        if pid:
-            pids.add(pid)
-        hub = getattr(self.ctx.app, 'qt_hub_host', None)
-        hub_pid = getattr(getattr(hub, 'process', None), 'pid', None)
-        if hub_pid:
-            pids.add(hub_pid)
-        return pids
-
-    def _self_paths(self):
-        return {sys.executable} if getattr(sys, 'frozen', False) else set()
+        return own_process_ids(self.ctx.app)
 
     def _overrides(self):
         return self.ctx.get('categories', {}) or {}
@@ -85,19 +70,16 @@ class Plugin:
             info = platform_win.foreground_app_info()
             if info is not None:
                 entry = apps.resolve_info(
-                    info, self._overrides(), self._self_pids(), self._self_paths())
-                if not entry.self_process:
-                    current = entry.id
+                    info, self._overrides(), self._self_pids(), own_executables())
             else:
                 name = platform_win.foreground_app()
-                if name:
-                    entry = apps.resolve_key(name, self._overrides())
-                    if not entry.self_process:
-                        current = entry.id
+                entry = apps.resolve_key(name, self._overrides()) if name else None
+            if entry and not entry.self_process:
+                current = entry.id
         # Ignore suspend, clock changes, and idle boundaries. Polling error <= 1 second.
         if current and self.last_app and 0 < elapsed < 5 and abs((now-self.last_wall).total_seconds()-elapsed) < 2:
             self.ctx.app.store.add_usage_intervals(
-                self.last_app, split_interval(self.last_wall, now))
+                self.last_app, split_interval(self.last_wall, now), hourly=True)
             self.continuous += elapsed
         else:
             self.continuous = 0

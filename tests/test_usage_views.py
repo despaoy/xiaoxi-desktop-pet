@@ -2,7 +2,6 @@ import os
 import tkinter as tk
 import unittest
 from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import tempfile
@@ -50,13 +49,18 @@ class UsageViewsTests(unittest.TestCase):
             root = tk.Tk()
         except tk.TclError as error:
             self.skipTest(str(error))
-        root.title('Usage visibility regression')
+        # Other Qt windows may share the test process. Only track this Tk window.
+        title = 'Usage visibility regression'
+        root.title(title)
+        def visible():
+            return any(info.pid == os.getpid() and info.title == title
+                       for info in platform_win.visible_app_infos())
         root.geometry('320x240+20+20')
         try:
             root.update()
-            self.assertTrue(any(info.pid == os.getpid() for info in platform_win.visible_app_infos()))
+            self.assertTrue(visible())
             root.iconify()
             root.update()
-            self.assertFalse(any(info.pid == os.getpid() for info in platform_win.visible_app_infos()))
+            self.assertFalse(visible())
         finally:
             root.destroy()

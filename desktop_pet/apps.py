@@ -19,7 +19,6 @@ CATEGORIES = {
     'system': ('系统与工具', '#9AA6B8', '#F1F4F8'),
     'other': ('其他 / 待识别', '#B7C0CE', '#F4F6FA'),
 }
-CATEGORY_ORDER = ['dev', 'browse', 'ai', 'fun', 'system', 'other']
 CATEGORY_LABELS = {key: value[0] for key, value in CATEGORIES.items()}
 LABEL_TO_CATEGORY = {value[0]: key for key, value in CATEGORIES.items()}
 LABEL_TO_CATEGORY.update({
@@ -32,8 +31,22 @@ LABEL_TO_CATEGORY.update({
 })
 
 
+class _CategoryDisplay:
+    @property
+    def label(self):
+        return CATEGORIES.get(self.category, CATEGORIES['other'])[0]
+
+    @property
+    def color(self):
+        return CATEGORIES.get(self.category, CATEGORIES['other'])[1]
+
+    @property
+    def background(self):
+        return CATEGORIES.get(self.category, CATEGORIES['other'])[2]
+
+
 @dataclass(frozen=True)
-class AppEntry:
+class AppEntry(_CategoryDisplay):
     id: str
     display: str
     category: str
@@ -42,21 +55,9 @@ class AppEntry:
     self_process: bool = False
     source: str = 'catalog'
 
-    @property
-    def label(self):
-        return CATEGORIES.get(self.category, CATEGORIES['other'])[0]
-
-    @property
-    def color(self):
-        return CATEGORIES.get(self.category, CATEGORIES['other'])[1]
-
-    @property
-    def background(self):
-        return CATEGORIES.get(self.category, CATEGORIES['other'])[2]
-
 
 @dataclass
-class UsageRecord:
+class UsageRecord(_CategoryDisplay):
     id: str
     display: str
     category: str
@@ -64,18 +65,6 @@ class UsageRecord:
     variants: int = 1
     hidden: bool = False
     self_process: bool = False
-
-    @property
-    def label(self):
-        return CATEGORIES.get(self.category, CATEGORIES['other'])[0]
-
-    @property
-    def color(self):
-        return CATEGORIES.get(self.category, CATEGORIES['other'])[1]
-
-    @property
-    def background(self):
-        return CATEGORIES.get(self.category, CATEGORIES['other'])[2]
 
 
 ENTRIES = {}
@@ -172,7 +161,7 @@ HOST_TITLE_RULES = [
 METADATA_CACHE = {}
 GENERIC_PRODUCTS = {
     '', 'microsoft® windows® operating system', 'microsoft windows',
-    'windows', 'microsoft® windows® operating system',
+    'windows',
     'microsoft windows operating system',
 }
 
@@ -383,47 +372,11 @@ def resolve_info(info, overrides=None, self_pids=(), self_paths=()):
         norm = os.path.normcase(os.path.abspath(path))
         if any(norm == os.path.normcase(os.path.abspath(p)) for p in self_paths):
             return SELF_ENTRY
-    if name in ALIASES:
-        entry = ALIASES[name]
-        if name in ('java.exe', 'javaw.exe'):
-            titled = _title_entry(title, JAVA_TITLE_RULES)
-            if titled is not None:
-                entry = titled
-        elif name == 'applicationframehost.exe':
-            titled = _title_entry(title, UWP_TITLE_RULES)
-            entry = titled or ENTRIES['windows-app']
-        elif name == 'msedgewebview2.exe':
-            titled = _title_entry(title, HOST_TITLE_RULES)
-            if titled is not None:
-                entry = titled
-        return _apply_override(entry, overrides)
+    entry = ALIASES.get(name)
     if name in ('java.exe', 'javaw.exe'):
-        return _apply_override(_title_entry(title, JAVA_TITLE_RULES) or ENTRIES['java'],
-                               overrides)
-    if name == 'applicationframehost.exe':
-        return _apply_override(_title_entry(title, UWP_TITLE_RULES) or ENTRIES['windows-app'],
-                               overrides)
-    if name == 'msedgewebview2.exe':
-        return _apply_override(_title_entry(title, HOST_TITLE_RULES) or
-                               _entry_from_metadata(path, name), overrides)
-    return _apply_override(_entry_from_metadata(path, name), overrides)
-
-
-def record_for(raw, seconds, overrides=None, variants=1):
-    entry = resolve_key(raw, overrides)
-    return UsageRecord(entry.id, entry.display, entry.category, seconds,
-                       variants=variants, hidden=entry.hidden,
-                       self_process=entry.self_process)
-
-
-def visible_records(records):
-    return [record for record in records if not record.hidden]
-
-
-def category_totals(records):
-    totals = {}
-    for record in records:
-        if record.hidden:
-            continue
-        totals[record.category] = totals.get(record.category, 0) + record.seconds
-    return totals
+        entry = _title_entry(title, JAVA_TITLE_RULES) or entry or ENTRIES['java']
+    elif name == 'applicationframehost.exe':
+        entry = _title_entry(title, UWP_TITLE_RULES) or ENTRIES['windows-app']
+    elif name == 'msedgewebview2.exe':
+        entry = _title_entry(title, HOST_TITLE_RULES) or entry
+    return _apply_override(entry or _entry_from_metadata(path, name), overrides)

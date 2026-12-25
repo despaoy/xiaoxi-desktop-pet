@@ -31,6 +31,57 @@ if IS_WINDOWS:
     user32.SwitchDesktop.argtypes = [wintypes.HANDLE]
     user32.CloseDesktop.argtypes = [wintypes.HANDLE]
     kernel32.GetTickCount.restype = wintypes.DWORD
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.MonitorFromWindow.restype = wintypes.HANDLE
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+
+
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
+                ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
+
+
+def fullscreen_window(pet_hwnd, own_pids):
+    """Return the foreground HWND only when its client covers the pet's monitor.
+
+    Client bounds exclude maximized frames and title bars. Both rectangles
+    are obtained under the same DPI context; no window titles are read.
+    """
+    if not IS_WINDOWS or not pet_hwnd:
+        return None
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd or hwnd == pet_hwnd or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        return None
+    pid = wintypes.DWORD()
+    if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or pid.value in own_pids:
+        return None
+    kind = ctypes.create_unicode_buffer(128)
+    if not user32.GetClassNameW(hwnd, kind, len(kind)):
+        return None
+    if kind.value in {'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'}:
+        return None
+    monitor = user32.MonitorFromWindow(pet_hwnd, 0)
+    if not monitor or monitor != user32.MonitorFromWindow(hwnd, 0):
+        return None
+    info = _MonitorInfo()
+    info.size = ctypes.sizeof(info)
+    client = wintypes.RECT()
+    origin = wintypes.POINT()
+    if not (user32.GetMonitorInfoW(monitor, ctypes.byref(info))
+            and user32.GetClientRect(hwnd, ctypes.byref(client))
+            and user32.ClientToScreen(hwnd, ctypes.byref(origin))):
+        return None
+    screen = info.monitor
+    if (origin.x <= screen.left + 1 and origin.y <= screen.top + 1 and
+            origin.x + client.right >= screen.right - 1 and
+            origin.y + client.bottom >= screen.bottom - 1):
+        return hwnd
+    return None
 
 
 @dataclass(frozen=True)
@@ -132,7 +183,7 @@ def foreground_app():
     return info.name if info else None
 
 
-def startup_command(background=True):
+def startup_command(background=False):
     """Command stored in HKCU Run. Packaged builds need no Python."""
     if getattr(sys, 'frozen', False):
         parts = [str(Path(sys.executable).resolve())]
@@ -163,7 +214,7 @@ def startup_enabled():
         return None  # Cannot read the registry. Never treat this as disabled.
 
 
-def set_startup(enabled, background=True):
+def set_startup(enabled, background=False):
     if not IS_WINDOWS:
         return False
     import winreg
@@ -308,10 +359,10 @@ def acquire_instance():
     return handle
 
 
+HOME_EVENT_NAME = r'Local\XiaoXi.Home-v1'
 SHOW_EVENT_NAME = r'Local\MioDesktopCompanion.Show-v1'
 EXIT_EVENT_NAME = r'Local\MioDesktopCompanion.Exit-v1'
 EVENT_MODIFY_STATE = 0x0002
-SYNCHRONIZE = 0x00100000
 WAIT_OBJECT_0 = 0
 
 
@@ -327,7 +378,7 @@ def create_show_event(name=SHOW_EVENT_NAME):
 
 
 def request_show(timeout=3.0, name=SHOW_EVENT_NAME):
-    """Signal the running instance to reveal its character and hub."""
+    """Signal the running instance to perform the requested operation."""
     if not IS_WINDOWS:
         return False
     kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]

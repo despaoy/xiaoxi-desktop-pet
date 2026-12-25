@@ -1,10 +1,28 @@
-"""Windows identity, DPI and native window decoration shared by Tk and Qt."""
+"""Windows identity, DPI and native window bounds shared by Tk and Qt."""
 import ctypes
 import os
 from pathlib import Path
 import sys
 
 APP_ID = 'XiaoXi.DesktopCompanion'
+
+
+def pet_margins(width, height):
+    """Transparent margins of all built-in frames at the hit-test threshold.
+
+    The union at alpha >= 12 is (33, 39, 409, 504) on a 416 x 556 canvas.
+    Match the player's bottom-centred object-fit: contain, including letterboxing.
+    """
+    scale = min(width / 416, height / 556)
+    side = (width - 416 * scale) / 2
+    return (int(side + 33 * scale), int(height - 517 * scale),
+            int(side + 7 * scale), int(52 * scale))
+
+
+def pet_work_area(width, height, area):
+    left, top, right, bottom = area
+    l, t, r, b = pet_margins(width, height)
+    return left - l, top - t, right + r, bottom + b
 
 
 def clamp_to_work_area(x, y, width, height, area):
@@ -66,28 +84,3 @@ def initialize():
 def asset(name):
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
     return root / 'assets' / 'ui' / name
-
-
-def decorate(window):
-    """Use native antialiased corners and a real taskbar icon, without color keys."""
-    try:
-        window.iconbitmap(str(asset('app-icon.ico')))
-    except Exception:
-        pass
-    if os.name != 'nt':
-        return
-    def apply():
-        try:
-            user32 = ctypes.windll.user32
-            user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-            user32.GetAncestor.restype = ctypes.c_void_p
-            hwnd = user32.GetAncestor(window.winfo_id(), 2)
-            dwm = ctypes.windll.dwmapi
-            dwm.DwmSetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint,
-                                                  ctypes.c_void_p, ctypes.c_uint]
-            # Windows 11 rounds the actual native surface, including during resize.
-            preference = ctypes.c_int(2)
-            dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(preference), 4)
-        except (AttributeError, OSError, RuntimeError):
-            pass
-    window.after_idle(apply)

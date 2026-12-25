@@ -62,7 +62,7 @@ class ActionUsageTests(unittest.TestCase):
         self.assertEqual(self.ids(now=1000)[0], 'productivity.todo')
 
     def test_disabled_owner_stale_and_unsafe_ids_never_recommended(self):
-        self.registry.items['companion.idle'].enabled = lambda: False
+        self.registry.items['companion.wave'].enabled = lambda: False
         self.registry.items['productivity.focus'].owner = 'disabled'
         self.registry.owner_available = lambda owner: owner != 'disabled'
         del self.registry.items['shortcuts.mute']
@@ -150,16 +150,16 @@ class ActionUsageTests(unittest.TestCase):
         app.registry.items['usage.today'].callback.assert_called_once_with()
         app.refresh_navigation.assert_called_once_with()
 
-    def test_qt_system_override_success_and_failure_are_accounted_once(self):
+    def test_qt_registered_action_success_and_failure_are_accounted_once(self):
         backend = HubBackend(SimpleNamespace(registry=self.registry, store=self.store))
-        with patch('desktop_pet.hub_backend.platform_win.system_action', return_value='done') as system:
-            self.assertEqual(backend.execute('action.invoke', {'id': 'shortcuts.mute'}), 'done')
-            system.assert_called_once_with('mute')
-        self.registry.items['shortcuts.mute'].callback.assert_not_called()
+        callback = self.registry.items['shortcuts.mute'].callback
+        callback.return_value = 'done'
+        self.assertEqual(backend.execute('action.invoke', {'id': 'shortcuts.mute'}), 'done')
+        callback.assert_called_once_with()
         self.assertEqual(self.store.get(KEY)['shortcuts.mute']['count'], 1)
-        with patch('desktop_pet.hub_backend.platform_win.system_action', side_effect=OSError('failed')):
-            with self.assertRaises(OSError):
-                backend.execute('action.invoke', {'id': 'shortcuts.mute'})
+        callback.side_effect = OSError('failed')
+        with self.assertRaises(OSError):
+            backend.execute('action.invoke', {'id': 'shortcuts.mute'})
         self.assertEqual(self.store.get(KEY)['shortcuts.mute']['count'], 1)
 
     def test_qt_editing_preview_does_not_influence_action_usage(self):
@@ -259,20 +259,15 @@ class DirectHubUsageTests(unittest.TestCase):
             self.backend.execute('reminder.save', {'title': 'rest', 'minutes': -1})
         self.assertEqual(self.count('productivity.reminder'), 1)
 
-    def test_custom_duration_dialog_counts_only_success_not_cancel_or_failure(self):
-        # Tests load plugins through importlib without registering sys.modules;
-        # patch their function's globals instead of depending on module names.
-        globals_ = self.productivity.start_dialog.__func__.__globals__
-        with patch.object(globals_['simpledialog'], 'askinteger', return_value=None):
-            self.productivity.start_dialog()
+    def test_custom_duration_counts_only_successful_launch(self):
+        self.backend.execute('timer.configure', {'focus': 33})
         self.assertEqual(self.count('productivity.focus'), 0)
-        with patch.object(globals_['simpledialog'], 'askinteger', return_value=30):
-            self.productivity.start_dialog()
+        self.app.registry.invoke('productivity.focus')
+        self.assertEqual(self.productivity.timer.current['minutes'], 33)
         self.assertEqual(self.count('productivity.focus'), 1)
-        with patch.object(globals_['simpledialog'], 'askinteger', return_value=30), \
-             patch.object(self.productivity, 'start_focus', side_effect=ValueError('failed')), \
-             patch.object(globals_['messagebox'], 'showinfo'):
-            self.productivity.start_dialog()
+        self.backend.execute('timer.adjust', {'delta': 5})
+        with self.assertRaises(ValueError):
+            self.backend.execute('timer.start', {'minutes': 33})
         self.assertEqual(self.count('productivity.focus'), 1)
 
 

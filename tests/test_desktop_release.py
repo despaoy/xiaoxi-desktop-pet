@@ -1,4 +1,4 @@
-"""User-data isolation, smooth edges and actual resizable native windows."""
+"""User-data isolation, smooth edges and actual native menu layout."""
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -8,7 +8,7 @@ import unittest
 from desktop_pet.paths import migrate_legacy_data
 from desktop_pet.storage import Store
 from desktop_pet.graphics import rounded_bitmap, Image
-from desktop_pet.menu import Card
+from desktop_pet.menu import Card, LIGHT
 
 
 class RuntimeChecks(unittest.TestCase):
@@ -119,32 +119,26 @@ class EdgeTests(unittest.TestCase):
 
 
 class NativeWindowTests(unittest.TestCase):
-    def test_resizing_reflows_body_and_remembers_size(self):
+    def test_popup_sizes_body_and_keeps_it_inside_the_work_area(self):
         try:
             root = tk.Tk()
         except tk.TclError as error:
             self.skipTest(str(error))
         root.withdraw()
-        with tempfile.TemporaryDirectory() as folder:
-            store = Store(folder)
-            card = Card(SimpleNamespace(root=root, store=store), 680, native=True,
-                        height=600, settings_key='test')
-            try:
-                tk.Label(card.body, text='清晰圆角与可缩放内容').pack()
-                card.finish(20, 20)
-                root.update()
-                self.assertFalse(card.overrideredirect())
-                card.geometry('820x640')
-                root.update()
-                self.assertEqual(card.body.winfo_width(), card.winfo_width())
-                self.assertEqual(card.body.winfo_height(), card.winfo_height())
-                card._save_size()
-                self.assertEqual(store.get('window.test.size'), [820, 640])
-                card.geometry('1100x700')
-                root.update()
-                self.assertEqual(card.body.winfo_width(), 1100)
-                self.assertEqual(card.body.winfo_x(), 0)
-            finally:
-                card.destroy()
-                root.destroy()
-                store.close()
+        self.addCleanup(root.destroy)
+        for width, inset in ((260, 10), (390, 15), (520, 20)):
+            with self.subTest(width=width):
+                card = Card(SimpleNamespace(root=root), width, inset=inset, radius=12, palette=LIGHT)
+                try:
+                    tk.Label(card.body, text='清晰圆角与可缩放内容').pack()
+                    card.placement_area = (30, 50, 630, 380)
+                    height = card.finish(620, 370, focus=False)
+                    root.update()
+                    self.assertTrue(card.overrideredirect())
+                    self.assertEqual(card.body.winfo_width(), width - 2 * inset)
+                    self.assertEqual(card.body.winfo_height(), height - 2 * inset)
+                    self.assertEqual(card.body.winfo_x(), inset)
+                    self.assertLessEqual(card.winfo_rootx() + width, 630)
+                    self.assertLessEqual(card.winfo_rooty() + height, 380)
+                finally:
+                    card.destroy()
