@@ -61,11 +61,15 @@ try {
     }
     & (Join-Path $PSScriptRoot 'build-desktop.ps1') -Python $Python
     & (Join-Path $PSScriptRoot 'install-desktop.ps1')
+    if (-not $NoLaunch) {
+        $appDir = Join-Path $PSScriptRoot 'dist\XiaoXi'
+        $process = Start-Process -FilePath (Join-Path $appDir 'XiaoXi.exe') -WorkingDirectory $appDir -PassThru
+        if ($process.WaitForExit(3000)) {
+            throw "新版本启动后提前退出，退出码 $($process.ExitCode)。请检查应用日志。"
+        }
+    }
     if ($pending -and (Test-Path $pending)) { Remove-Item -LiteralPath $pending }
     if ($log) { "更新完成 $(Get-Date) $latest" | Set-Content -LiteralPath $log -Encoding UTF8 }
-    if (-not $NoLaunch) {
-        Start-Process -FilePath (Join-Path $PSScriptRoot 'dist\XiaoXi\XiaoXi.exe') -WorkingDirectory (Join-Path $PSScriptRoot 'dist\XiaoXi')
-    }
     Write-Host '小汐更新完成。'
 } catch {
     Write-Host ('更新未完成：' + $_.Exception.Message) -ForegroundColor Red

@@ -51,7 +51,13 @@ def assemble(events, history=(), *, reset=False):
         earlier_epoch = epoch is not None and epoch_high is not None and epoch < epoch_high
         earlier_step = step is not None and step_high is not None and step < step_high
         advanced = epoch is not None and epoch_high is not None and epoch > epoch_high
-        if last and (event.get('restart') or (new_tag and tag and tag != new_tag) or earlier_epoch or (earlier_step and not advanced)):
+        # Detect JSON terminal records here for both incremental and whole-file reads.
+        terminal = last and last['fields'].get('status') in ('done', 'failed')
+        followup = terminal and (event['fields'] == last['events'][-1]['fields'] or
+                                 (_matches(last, epoch, step) and (event.get('phase') == 'save'
+                                  or any(k in event['fields'] for k in ('checkpoint', 'ckpt', 'checkpoint_path')))))
+        if last and (event.get('restart') or (terminal and not followup)
+                     or (new_tag and tag and tag != new_tag) or earlier_epoch or (earlier_step and not advanced)):
             run += 1
             last, epoch_high, step_high, tag = None, None, None, ''
         tag = new_tag or tag
@@ -152,7 +158,7 @@ def decode(sample, config, path, old, history, terminal):
             events = []
             if incremental:
                 sample['terminal'] = old.get('terminal')
-            restart = incremental and old.get('ended')
+            restart = incremental and bool(old.get('terminal'))
             block = bytearray()
 
             def flush():
@@ -168,12 +174,12 @@ def decode(sample, config, path, old, history, terminal):
             for line in window.splitlines(keepends=True):
                 marker = (not line.lstrip().startswith((b'{', b'[{'))
                           and terminal.search(line.decode('utf8', 'replace')))
+                block.extend(line)
                 if marker:
+                    # The final line can contain the last batch's metrics as well.
                     flush()
                     sample['terminal'] = marker.lastgroup
                     restart = True
-                else:
-                    block.extend(line)
             flush()
         else:
             events = parse(window, cut)

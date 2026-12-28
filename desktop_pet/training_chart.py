@@ -117,7 +117,7 @@ class TrainingCard(QWidget):
         snapshot = (job.get('id'), job.get('filename'), job.get('remote'),
                     job.get('config', {}).copy(), job.get('goal', {}).copy(),
                     log.get('error'), log.get('stale'), log.get('status'),
-                    tuple(job.get('keys', ())), tuple(records))
+                    job.get('analysis', {}).get('anomaly'), tuple(job.get('keys', ())), tuple(records))
         if snapshot == self._snapshot:
             return
         previous = None
@@ -182,8 +182,11 @@ class TrainingCard(QWidget):
         self.axes = [key for key in ('epoch', 'step') if any(r.get(key) is not None for _, r, *_ in data)]
         self.axis = self.preferred_axis
         if self.axis not in self.axes:
-            self.axis = max(self.axes, key=lambda k: len({r[k] for _, r, *_ in data
-                                                          if r.get(k) is not None}), default=None)
+            def score(key):
+                xs = [r[key] for _, r, *_ in data if r.get(key) is not None]
+                count = len(set(xs))
+                return count > 1 and all(a <= b for a, b in zip(xs, xs[1:])), count
+            self.axis = max(self.axes, key=score, default=None)
         for key, button in [('epoch', self.epoch), ('step', self.step)]:
             button.setEnabled(key in self.axes)
             button.setChecked(key == self.axis)
@@ -191,6 +194,7 @@ class TrainingCard(QWidget):
         self.samples = [(idx, r.get(self.axis) if self.axis else idx + 1, value, val)
                         for idx, r, value, val in data if self.axis is None or r.get(self.axis) is not None]
         self.points = []
+        self.segments = []
         self.hover = self._pointer = None
         if self.samples:
             _, xs, ys, _ = zip(*self.samples)
@@ -202,6 +206,9 @@ class TrainingCard(QWidget):
                 u = (x - start) / span if span else .5
                 v = (y/2 - low/2) / (high/2 - low/2) if high/2 != low/2 else .5
                 self.points.append(QPointF(rect.left() + rect.width()*u, rect.bottom() - rect.height()*v))
+            # Step can be a per-epoch batch counter. Never join it across a reset.
+            cuts = [0] + [i for i in range(1, len(xs)) if xs[i] < xs[i-1]] + [len(xs)]
+            self.segments = [self.points[a:b] for a, b in zip(cuts, cuts[1:])]
             if self.underMouse():
                 self._pointer = self.mapFromGlobal(self.cursor().pos())
                 self.hover = self.nearest(self._pointer)
@@ -272,6 +279,9 @@ class TrainingCard(QWidget):
             state = '日志停更'
         elif log.get('status') == 'failed':
             state = '训练失败标记'
+        warning = job.get('analysis', {}).get('anomaly')
+        if warning and not state:
+            state = '指标预警'
         origin = job.get('remote') or '本地'
         location = _coordinate(self.rows[-1][1]) if self.rows else '等待数据'
         where = f'{origin} · 第 {self.run} 段 · {location}'
@@ -293,6 +303,8 @@ class TrainingCard(QWidget):
         protocol = ' · '.join(filter(None, (_coordinate(goal), reference, goal.get('protocol'))))
         _text(p, QRectF(29, 130, 306, 20), protocol or '在工作台选择主指标和评测条件', 11, self.colors.muted)
         note = '暂停判断，请检查日志或连接' if state else goal.get('summary') or '点击编辑目标，添加基线'
+        if state == '指标预警':
+            note = warning
         _text(p, QRectF(29, 150, 306, 20), note, 12, self.amber if state else self.colors.ink)
 
     def _plot(self, p, color):
@@ -316,20 +328,22 @@ class TrainingCard(QWidget):
                 _text(p, QRectF(5, height-9, 59, 18), label, 11, self.colors.muted, align=Qt.AlignRight)
         if low == high:
             _text(p, QRectF(5, rect.center().y()-9, 59, 18), f'{low:.3g}', 11, self.colors.muted, align=Qt.AlignRight)
-        path = QPainterPath(self.points[0])
-        for pt in self.points[1:]:
-            path.lineTo(pt)
-        fill = QPainterPath(path)
-        fill.lineTo(self.points[-1].x(), rect.bottom())
-        fill.lineTo(self.points[0].x(), rect.bottom())
         gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
         tint = QColor(color)
         tint.setAlpha(64)
         gradient.setColorAt(0, tint)
         tint.setAlpha(0)
         gradient.setColorAt(1, tint)
-        p.fillPath(fill, gradient)
-        p.strokePath(path, QPen(QColor(color), 1.7))
+        for segment in self.segments:
+            path = QPainterPath(segment[0])
+            for pt in segment[1:]:
+                path.lineTo(pt)
+            if len(self.segments) == 1:
+                fill = QPainterPath(path)
+                fill.lineTo(segment[-1].x(), rect.bottom())
+                fill.lineTo(segment[0].x(), rect.bottom())
+                p.fillPath(fill, gradient)
+            p.strokePath(path, QPen(QColor(color), 1.7))
         selected = self.points[i]
         p.setPen(QPen(QColor(self.colors.disabled), 1, Qt.DashLine))
         p.drawLine(QPointF(selected.x(), rect.top()), QPointF(selected.x(), rect.bottom()))

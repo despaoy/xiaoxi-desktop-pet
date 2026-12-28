@@ -22,7 +22,7 @@ _PAIR = re.compile(
 _LOOSE = re.compile(
     r'(?i)(?<![\w./@-])(?P<key>global_step|epoch|step|iter(?:ation)?|round|train_loss|val_loss|'
     r'loss|accuracy|acc(?:@?\d+)?|miou|lr|rmse|mae|f1|轮次|步数|损失|准确率)(?:\s*\[\s*|\s+)(?P<value>'
-    + _NUMBER + r'%?(?:\s*/\s*\d+)?)(?![\w.])')
+    + _NUMBER + r'%?(?:\s*/\s*\d+)?|[+-]?(?:nan|inf(?:inity)?))(?![\w.])')
 _RATIO = re.compile(r'\s*([0-9]{1,16})\s*/\s*([0-9]{1,16})\s*')
 _TAG = re.compile(r'(?i)\b(?:train|training|val|validation|test|eval|info)\s*:\s*(?=[^\W\d][\w./@%-]{0,95}\s*[:=：])')
 _EPOCH_STEP = re.compile(r'(?i)\bepoch\s*[:=]?\s*\[\s*\d+\s*\]\s*\[\s*(\d+\s*/\s*\d+)\s*\]')

@@ -77,6 +77,48 @@ class TrainingPipeline(unittest.TestCase):
         self.path.write_text('{"step":4,"loss":0.2}\n')
         self.assertEqual(self.sample()['records'][-1]['run'], 4)
 
+    def test_edit_total_retains_best_outside_history(self):
+        self.watch('{"epoch":1,"acc":0.99,"checkpoint":"best.pt"}\n', metric='acc', total=200)
+        job = self.append(''.join(json.dumps(dict(epoch=i, acc=.2)) + '\n' for i in range(2,183)))
+        self.assertGreater(job['records'][0]['epoch'], 1)
+        for total in (100, 300):
+            self.service.execute('research.configure', dict(id='log', config=dict(job['config'], total=total)))
+            job = self.sample()
+            self.assertEqual(job['analysis']['best']['checkpoint'], 'best.pt')
+            self.assertEqual(job['analysis']['best']['value'], .99)
+            self.assertEqual('error' in job['log'], total == 100)
+        self.assertEqual(job['log']['percent'], 61)
+        self.assertNotIn('eta', job['log'])
+
+    def test_short_runs_do_not_suppress_each_others_completion(self):
+        self.watch('{"run_id":"A","step":9,"status":"done"}\n')
+        self.app.focused = True
+        self.append('{"run_id":"B","step":9,"status":"done"}\n')
+        self.app.notify.assert_not_called()
+        self.app.focused = False
+        self.sample()
+        self.sample()
+        self.app.notify.assert_called_once()
+        self.assertIn('完成', self.app.notify.call_args.args[1])
+        self.append('{"run_id":"C","step":9,"status":"done"}\n')
+        self.assertEqual(self.app.notify.call_count, 2)
+
+    def test_spaced_invalid_loss_does_not_reuse_old_score(self):
+        self.watch('Epoch 1/20 loss 0.3\n', '.log', metric='loss')
+        for i, value in enumerate(('NaN', '+inf', '-Infinity'), start=2):
+            job = self.append(f'Epoch {i}/20 loss {value}\n')
+            self.assertIsNone(job['goal']['value'])
+            self.assertIn('非有限', job['analysis']['anomaly'])
+
+    def test_save_after_terminal_belongs_to_finished_step(self):
+        self.watch('{"step":8,"loss":0.1,"status":"done"}\n', metric='loss')
+        job = self.append('{"step":8,"phase":"save","checkpoint":"a.pt"}\n')
+        self.assertEqual(job['log']['status'], 'done')
+        self.assertEqual(job['analysis']['best']['checkpoint'], 'a.pt')
+        job = self.append('{"step":9,"loss":0.3}\n')
+        self.assertEqual(job['analysis']['best']['value'], .3)
+        self.assertIsNone(job['log']['status'])
+
     def test_csv_and_reopen(self):
         self.watch('step,RMSE,notes\n1,0.42,abc\n', '.csv', metric='RMSE',
                    target=.35, baseline=.43, comparable=True, remember=True, total=50)

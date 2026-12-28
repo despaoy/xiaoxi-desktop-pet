@@ -33,7 +33,15 @@ function git {
         default {throw "unexpected command $args"}
     }
 }
-& (Join-Path $PSScriptRoot 'update-desktop.ps1') -Auto -NoLaunch
+function Start-Process {
+    param($FilePath, $WorkingDirectory, [switch]$PassThru)
+    $global:steps.Add('launch')
+    if ($scenario -eq 'launch-error') {throw 'launch error'}
+    $fake = [PSCustomObject]@{ExitCode=11}
+    $fake | Add-Member ScriptMethod WaitForExit {param($ms) $global:steps.Add("wait $ms"); return $env:XIAOXI_TEST_CASE -eq 'launch-exit'}
+    return $fake
+}
+& (Join-Path $PSScriptRoot 'update-desktop.ps1') -Auto -NoLaunch:($scenario -notlike 'launch-*')
 [ordered]@{steps=$global:steps;prompt=$env:GIT_TERMINAL_PROMPT} | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $PSScriptRoot 'steps.json')
 """
 
@@ -62,7 +70,7 @@ class UpdaterTests(unittest.TestCase):
             self.assertEqual(info['prompt'], 'test')
             log = (repo / 'XiaoXi/update.log').read_text(encoding='utf-8-sig')
             self.assertEqual((repo / 'xiaoxi-install-pending').exists(),
-                             scenario in {'retry-diverged', 'failed'})
+                             scenario in {'retry-diverged', 'failed', 'launch-error', 'launch-exit'})
             return info['steps'], log
 
     def test_guardrails(self):
@@ -82,6 +90,16 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(steps[-2:], ['build-desktop', 'install-desktop'])
         self.assertTrue(any(step.startswith('merge --ff-only ') for step in steps))
         self.assertFalse(any('http.proxy=' in step for step in steps))
+
+    def test_confirm_launch_before_success(self):
+        for case, text in [('launch-error', 'launch error'), ('launch-exit', '提前退出'),
+                           ('launch-success', '更新完成')]:
+            with self.subTest(case=case):
+                steps, log = self.simulate(case)
+                self.assertIn('launch', steps)
+                self.assertIn(text, log)
+                if case != 'launch-error':
+                    self.assertIn('wait 3000', steps)
 
     def test_pending_install(self):
         steps, log = self.simulate('failed')

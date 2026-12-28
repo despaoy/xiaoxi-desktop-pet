@@ -120,3 +120,14 @@ class TrainingChartTests(unittest.TestCase):
         self.assertEqual(w.hover, 0)
         QTest.mouseClick(w, Qt.LeftButton, pos=pos)
         self.assertEqual(self.calls, [0])
+
+    def test_batch_reset_uses_epoch_and_breaks_step_path(self):
+        w = self.card
+        points = [(1, 10), (1, 20), (1, 30), (2, 10), (2, 20)]
+        w.set_job(dict(id='log', records=[row(e, s, loss=i) for i, (e,s) in enumerate(points)]))
+        self.assertEqual(w.axis, 'epoch')
+        w.step.click()
+        self.assertEqual([len(line) for line in w.segments], [3, 2])
+        self.assertFalse(w.grab().isNull())
+        QTest.mouseClick(w, Qt.LeftButton, pos=w.points[3].toPoint())
+        self.assertEqual(self.calls, [3])

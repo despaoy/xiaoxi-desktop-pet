@@ -121,6 +121,12 @@ def _summary(log, records, config):
                 break
 
 
+def _progress(log, active, config, previous):
+    _summary(log, active, config)
+    if 'error' not in log:
+        _estimate(log, previous)
+
+
 def _collect(job):
     """Read-only worker. Do not capture application or widget references."""
     previous = job.get('sample', {})
@@ -143,15 +149,12 @@ def _collect(job):
     stamp = sample['mtime'] / 1e9
     status = sample.get('terminal')
     if not status and active:
-        marker = active[-1]['events'][-1]['fields'].get('status')
+        marker = active[-1]['fields'].get('status')
         if marker in ('done', 'failed'):
             status = marker
-    sample['ended'] = bool(status)
     log = dict(timestamp=stamp, time=time.strftime('%m-%d %H:%M:%S', time.localtime(stamp)),
                status=status, metrics={})
-    _summary(log, active, config)
-    if 'error' not in log:
-        _estimate(log, job['log'] if same_run else {})
+    _progress(log, active, config, job['log'] if same_run else {})
     if job['remote']:
         log['gpu'] = gpu_data(sample['gpu']) if sample.get('gpu') else {}
     keys = list(dict.fromkeys(k for r in reversed(active) for k in r['values']))[:128]
@@ -235,7 +238,7 @@ class Research:
             if key in self._pending or t < self._next[key]:
                 continue
             host = job['remote']
-            self._next[key] = t + (30 if job['log'].get('error') else 10 if host else 2)
+            self._next[key] = t + (30 if job.get('fault') else 10 if host else 2)
             self._submit(key, _collect, job.copy())
         self._sync()
 
@@ -327,6 +330,13 @@ class Research:
         goal = result['goal']
         log = result.pop('log')
         initialized = 'sample' in job
+        if (job['records'] and result['records']
+                and job['records'][-1]['run'] != result['records'][-1]['run']):
+            # Two short runs may both finish between polls. Deduplicate within a run only.
+            self.reports.reset(job)
+            previous = {}
+            job['log'] = dict(job['log'], status=None)
+            job['stale'] = False
         job.update(result)
         self._update(job, log)
         if (initialized and job['config']['alerts'] and goal['met'] and not previous.get('met')
@@ -465,9 +475,15 @@ class Research:
                 same = all(config[k] == old['config'][k] for k in ('metric','scale','direction','format','pattern','unit'))
                 updated['analysis'] = analyze(active, config, previous=old.get('analysis') if same else None)
                 updated.pop('trial', None)
-                if changed or config['total'] != old['config']['total']:
+                if changed:
                     updated.update(records=[], log={}, keys=[])
                     updated.pop('sample', None)
+                elif config['total'] != old['config']['total'] and old['log']:
+                    # A new denominator changes the ETA anchor, not the run or its best checkpoint.
+                    log = {k: old['log'][k] for k in ('time', 'timestamp', 'status', 'gpu') if k in old['log']}
+                    log['metrics'] = {}
+                    _progress(log, active, config, {})
+                    updated['log'] = log
                 self.jobs[key] = updated
             if old['config']['remember'] or (key in self.jobs and self.jobs[key]['config']['remember']):
                 try:

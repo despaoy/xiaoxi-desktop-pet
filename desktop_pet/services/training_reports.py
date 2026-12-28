@@ -103,6 +103,10 @@ class TrainingReports:
                 or (self.options['quiet'] and (getattr(self.app, 'focused', False) is True
                     or getattr(getattr(self.app, 'presence', None), 'quiet', False) is True)))
 
+    def reset(self, job):
+        self._pending.pop(id(job), None)
+        self._state.pop(id(job), None)
+
     def notify(self, job, body, event):
         if not job.get('config', {}).get('alerts', True):
             return
@@ -190,8 +194,7 @@ class TrainingReports:
                 self._observe(job, t)
             elif not job.get('fault'):
                 # Truncation can restart the run counter at one. Drop deferred notices too.
-                self._pending.pop(id(job), None)
-                self._state.pop(id(job), None)
+                self.reset(job)
         daily = self.options['daily']
         if daily:
             now = now or datetime.now()

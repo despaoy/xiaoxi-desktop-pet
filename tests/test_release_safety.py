@@ -1,6 +1,9 @@
+import os
 import importlib.util
 from pathlib import Path
 import tempfile
+import shutil
+import json
 import subprocess
 import sys
 import unittest
@@ -126,6 +129,41 @@ class ReleaseSafetyTests(unittest.TestCase):
                 self.assertEqual(store.db.execute('SELECT COUNT(*) FROM events').fetchone()[0], 0)
             finally:
                 store.close()
+
+    @unittest.skipUnless(os.name == 'nt' and shutil.which('powershell.exe'), 'Windows build script')
+    def test_rotate_only_previously_verified_install(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            previous = root / 'dist/previous'
+            receipt = root / 'dist/.managed-install.json'
+            build = (BASE / 'build-desktop.ps1').read_text(encoding='utf-8-sig')
+            body = build[build.index('    # Trust the staged'):build.index('    Write-Host "构建完成')]
+            # Exercise the real stamp checks, but record rather than execute recycling.
+            recycle = next(line for line in body.splitlines() if '::DeleteDirectory(' in line)
+            body = body.replace(recycle, 'Write-Output $prior')
+            fixture = root / 'simulate.ps1'
+            fixture.write_text("""param($Python, $backup, $newHash)
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+function Assert-ProjectPath($path) {return $path}
+""" + body, encoding='utf-8-sig')
+            for n in range(4):
+                old = previous / f'XiaoXi-20260101-00000{n}'
+                (old / '_internal').mkdir(parents=True)
+                (old / 'XiaoXi.exe').write_bytes(b'package')
+                package_hash = release_safety.fingerprint(old)
+                if n == 3:
+                    (old / 'notes.txt').write_text('preserve')
+                result = subprocess.run(
+                    ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                     '-File', str(fixture), sys.executable, str(old), package_hash],
+                    cwd=BASE, capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                stamp = json.loads(receipt.read_text(encoding='utf-8-sig'))
+                self.assertEqual(stamp['installed'], package_hash)
+                self.assertEqual(stamp.get('name'), old.name if n in (1, 2) else None)
+                self.assertEqual(b'XiaoXi-20260101-000001' in result.stdout, n == 2)
+                self.assertNotIn(b'XiaoXi-20260101-000000', result.stdout)
 
     def test_build_audits_before_and_after_pyinstaller_without_data_copy(self):
         script = (BASE / 'build-desktop.ps1').read_text(encoding='utf-8-sig')

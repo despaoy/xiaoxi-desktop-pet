@@ -46,8 +46,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw '构建暂存目录含个人数据或链接；请保留备份后选择干净目录。' }
     & $Python -m PyInstaller --noconfirm --clean --distpath $staging --workpath (Join-Path $root 'build\pyinstaller') XiaoXi.spec
     if ($LASTEXITCODE -ne 0) { throw "打包失败（exit $LASTEXITCODE），当前应用保持可用。" }
-    & $Python tools/release_safety.py $package --require-output
-    if ($LASTEXITCODE -ne 0) { throw '新包发布检查失败，当前安装与个人数据保持原状。' }
+    $newHash = & $Python tools/release_safety.py $package --require-output --fingerprint
+    if ($LASTEXITCODE -ne 0 -or $newHash -cnotmatch '^[0-9a-f]{64}$') { throw '新包发布检查失败，当前安装与个人数据保持原状。' }
     $target = Assert-ProjectPath (Join-Path $root 'dist\XiaoXi')
     $newExe = Join-Path $package 'XiaoXi.exe'
     if (-not (Test-Path -LiteralPath $newExe)) { throw '构建没有生成 XiaoXi.exe。' }
@@ -87,33 +87,36 @@ try {
         if ($backup -and -not (Test-Path -LiteralPath $target)) { Move-Item -LiteralPath $backup -Destination $target }
         throw
     }
-    # Rotate only a previously recorded, unmodified build. An unknown folder is never a candidate.
-    if ($backup) {
-        try {
-            $previous = Split-Path $backup
-            $receipt = Join-Path $previous '.managed-backup.json'
-            if ((Test-Path -LiteralPath $receipt) -and ((Get-Item -LiteralPath $receipt -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw '备份清单为链接'
+    # Trust the staged package, never a directory first seen after users could edit it.
+    try {
+        $receipt = Join-Path $root 'dist\.managed-install.json'
+        $stamp = $null
+        if (Test-Path -LiteralPath $receipt) {
+            if ((Get-Item -LiteralPath $receipt -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw '安装清单为链接'
             }
-            if (Test-Path -LiteralPath $receipt) {
-                $stamp = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
-                if ($stamp.name -cmatch '^XiaoXi-[0-9]{8}-[0-9]{6}$') {
-                    $prior = Assert-ProjectPath (Join-Path $previous $stamp.name)
-                    if ($prior -ne $backup -and (Test-Path -LiteralPath $prior -PathType Container)) {
-                        $check = & $Python tools/release_safety.py $prior --fingerprint
-                        if ($LASTEXITCODE -eq 0 -and $check -ceq $stamp.hash) {
-                            Add-Type -AssemblyName Microsoft.VisualBasic
-                            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($prior, 'OnlyErrorDialogs', 'SendToRecycleBin')
-                        }
-                    }
+            $stamp = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+        }
+        $next = @{installed=$newHash}
+        if ($backup -and $stamp.installed -is [string] -and $stamp.installed -cmatch '^[0-9a-f]{64}$') {
+            $hash = & $Python tools/release_safety.py $backup --fingerprint
+            if ($LASTEXITCODE -eq 0 -and $hash -ceq $stamp.installed) {
+                $next.name = Split-Path $backup -Leaf
+                $next.hash = $hash
+            }
+        }
+        $next | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
+        if ($next.name -and $stamp.name -is [string] -and $stamp.name -cmatch '^XiaoXi-[0-9]{8}-[0-9]{6}$') {
+            $prior = Assert-ProjectPath (Join-Path (Split-Path $backup) $stamp.name)
+            if ($prior -ne $backup -and (Test-Path -LiteralPath $prior -PathType Container)) {
+                $check = & $Python tools/release_safety.py $prior --fingerprint
+                if ($LASTEXITCODE -eq 0 -and $check -ceq $stamp.hash) {
+                    Add-Type -AssemblyName Microsoft.VisualBasic
+                    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($prior, 'OnlyErrorDialogs', 'SendToRecycleBin')
                 }
             }
-            $hash = & $Python tools/release_safety.py $backup --fingerprint
-            if ($LASTEXITCODE -eq 0) {
-                @{name=(Split-Path $backup -Leaf); hash=$hash} | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
-            }
-        } catch { Write-Warning "备份轮换已跳过：$_" }
-    }
+        }
+    } catch { Write-Warning "备份轮换已跳过：$_" }
     Write-Host "构建完成：$target\XiaoXi.exe"
     Write-Host '个人记录存放于 %LOCALAPPDATA%\XiaoXi\data，更新应用不会覆盖记录。'
 } finally {

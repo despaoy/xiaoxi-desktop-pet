@@ -164,3 +164,18 @@ class DockTests(TestCase):
             card = QRect(_beside(dock, size, area), size)
             self.assertTrue(area.contains(card))
             self.assertFalse(card.intersects(dock))
+
+    def test_anomaly_refreshes_without_replacing_records_or_masking_failure(self):
+        d = self.dock
+        d.choose('log')
+        warning = dict(self.jobs[0], analysis={'anomaly':'loss 出现非有限值'})
+        d.sync([warning], True)
+        self.assertIn('预警', d.rows['log'].accessibleName())
+        self.assertIn('关注', d.caption)
+        self.assertEqual(d.card.job['analysis'], warning['analysis'])
+        self.assertFalse(d.card.grab().isNull())
+        d.sync([dict(warning, log=dict(status='failed'))], True)
+        self.assertIn('训练失败', d.rows['log'].accessibleName())
+        d.sync(self.jobs, True)
+        self.assertNotIn('预警', d.rows['log'].accessibleName())
+        self.assertNotIn('analysis', d.card.job)

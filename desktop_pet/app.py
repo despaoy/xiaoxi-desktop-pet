@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import sqlite3
 import sys
 import threading
 import time
@@ -115,7 +116,7 @@ class App(Navigation, PopupMixin):
         elif self.background:
             logging.info('Background startup: WebP deferred until first show')
         if not smoke:
-            self.qt.aboutToQuit.connect(self.close)
+            self.qt.aboutToQuit.connect(lambda: self.close(quitting=True))
             self.scheduler.every(1000, self.tick)
             self.scheduler.every(400, self.poll_fullscreen)
             self.hotkey.start(self.on_hotkey)
@@ -417,10 +418,22 @@ class App(Navigation, PopupMixin):
         if 0 <= slot < len(ids):
             self.invoke_action(ids[slot])
 
-    def close(self):
+    def close(self, *, quitting=False):
         if self.closing:
             return
         self.closing = True
+        # Keep the tray and event loop available until pending writes succeed.
+        try:
+            self.store.flush_usage()
+            self.store.set('pet_position', [self.pet_x, self.pet_y])
+        except (sqlite3.Error, OSError):
+            logging.exception('Could not save state before exit')
+            if not quitting:
+                try:
+                    QMessageBox.warning(self.root, '暂时无法退出', '保存失败，应用仍在运行。请检查磁盘空间或数据库占用后再试。')
+                finally:
+                    self.closing = False
+                return
         self.close_context_popup()
         self.leave()
         self.dismiss_bubble()
@@ -444,12 +457,14 @@ class App(Navigation, PopupMixin):
         if getattr(self, 'workbench', None):
             self.workbench.close()
         self.plugins.call('shutdown')
-        self.store.set('pet_position',[self.pet_x,self.pet_y])
         if self.hotkey:
             self.hotkey.close()
-        self.store.close()
+        try:
+            self.store.close()
+        except (sqlite3.Error, OSError):
+            logging.exception('Database unavailable during shutdown')
         self.root.deleteLater()
-        if not self.smoke:
+        if not self.smoke and not quitting:
             self.qt.quit()
 
 

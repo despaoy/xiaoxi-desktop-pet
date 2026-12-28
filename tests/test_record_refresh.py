@@ -23,9 +23,29 @@ class RecordRefreshTests(unittest.TestCase):
         self.assertNotIn('error', current)
         self.history, start = decode(current, dict(format=fmt, pattern=''), self.path,
                                      self.previous, self.history, _TERMINAL)
-        current.update(window_run=start, ended=bool(current['terminal']))
+        current['window_run'] = start
         self.previous = current
         return self.history
+
+    def test_last_text_line_has_metrics_and_status(self):
+        rows = self.read('Epoch 1/100 loss=0.5\nEpoch 2/100 loss=0.4 Training finished\n')
+        self.assertEqual(self.previous['terminal'], 'done')
+        self.assertEqual(rows[-1]['epoch'], 2)
+        self.assertEqual(rows[-1]['values']['loss'], .4)
+
+    def test_json_status_splits_in_batch_and_incrementally(self):
+        end = '{"epoch":1,"acc":0.9,"status":"done"}\n'
+        start = '{"epoch":2,"acc":0.45}\n'
+        for fmt in ('auto', 'jsonl'):
+            for incremental in (True, False):
+                with self.subTest(fmt=fmt, incremental=incremental):
+                    self.history, self.previous = [], {}
+                    if incremental:
+                        self.read(end, 'w', fmt)
+                        rows = self.read(end + start, 'a', fmt)
+                    else:
+                        rows = self.read(end + end + start, 'w', fmt)
+                    self.assertEqual([r['run'] for r in rows], [1, 2])
 
     def test_auto_tables_keep_irregular_coordinates(self):
         for sep in (',', '\t', ';'):

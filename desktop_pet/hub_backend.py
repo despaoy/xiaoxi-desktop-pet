@@ -405,7 +405,10 @@ class HubBackend:
                 raise ValueError('请选择全部记录或屏幕上的应用')
             store.set('usage.view', p['scope'])
         elif command == 'usage.enabled':
-            plugin.ctx.set('enabled', self.boolean(p.get('enabled')))
+            enabled = self.boolean(p.get('enabled'))
+            if not enabled:
+                store.flush_usage()
+            plugin.ctx.set('enabled', enabled)
             plugin.last_app = None
             plugin.continuous = 0
         elif command in ('usage.category', 'usage.limit'):
