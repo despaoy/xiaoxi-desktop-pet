@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from desktop_pet.storage import Store
-from desktop_pet.plugin_api import PluginContext, PluginManager
+from desktop_pet.core.storage import Store
+from desktop_pet.core.plugin_api import PluginContext, PluginManager
 from desktop_pet.platform_win import ProcessInfo
 
 BASE = Path(__file__).resolve().parent.parent
@@ -248,7 +248,7 @@ class CoreTests(unittest.TestCase):
         manager = PluginManager(self.app, BASE / 'plugins')
         manager.plugins['productivity'] = self.productivity
         manager.records.append({'id':'productivity', 'status':'运行中'})
-        with patch('desktop_pet.plugin_api.time.monotonic', return_value=100) as clock:
+        with patch('desktop_pet.core.plugin_api.time.monotonic', return_value=100) as clock:
             with patch.object(self.store, 'write_batch', side_effect=sqlite3.OperationalError('database is locked')):
                 manager.call('tick', now)
             self.assertIn('重试', manager.records[0]['status'])
@@ -290,7 +290,7 @@ class StartupTests(unittest.TestCase):
         reg = Mock()
         app = Mock()
         with (patch.object(win, 'IS_WINDOWS', True), patch.dict('sys.modules', {'winreg': reg}),
-              patch('desktop_pet.app.messagebox.showerror') as error):
+              patch('desktop_pet.app.QMessageBox.critical') as error):
             reg.OpenKey.side_effect = FileNotFoundError()
             self.assertIs(win.startup_enabled(), False)
             reg.OpenKey.side_effect = PermissionError()
@@ -304,37 +304,30 @@ class HotkeyTests(unittest.TestCase):
     def test_modifiers_and_independent_registration(self):
         from unittest.mock import Mock
         from desktop_pet import platform_win as win
-        with patch.object(win, 'IS_WINDOWS', False):
-            key = win.Hotkey(True)
         user = Mock()
         user.RegisterHotKey.side_effect = [False, True, False, True, True]
-        key.stop.set()
-        with patch.object(win, 'user32', user, create=True):
-            key._listen()
-        self.assertFalse(key.registered)
-        self.assertTrue(key.ready.is_set())
-        self.assertEqual(key.favorite_registered, [0, 2, 3])
+        with patch.object(win, 'user32', user, create=True), patch.object(win, 'IS_WINDOWS', True):
+            key = win.Hotkey(True)
+            self.assertFalse(key.registered)
+            self.assertEqual(key.favorite_registered, [0, 2, 3])
+            key.close()
         self.assertEqual([c.args[2:] for c in user.RegisterHotKey.call_args_list],
                          [(0x4003, n) for n in (80, 49, 50, 51, 52)])
         self.assertEqual([c.args[1] for c in user.UnregisterHotKey.call_args_list],
                          [key.ID + k for k in (1, 3, 4)])
 
-    def test_idle_polls_do_not_read_database_and_failures_do_not_stop_polling(self):
+    def test_hub_skips_favorites_and_next_shortcut_survives_error(self):
         from unittest.mock import Mock
         from desktop_pet.app import App
         app = Mock()
-        app.hotkey.poll.return_value = False
-        app.hotkey.poll_favorite.return_value = None
-        for _ in range(100):
-            App.poll_hotkey(app)
+        App.on_hotkey(app, None)
+        app.show_hub.assert_called_once_with()
         app.favorite_ids.assert_not_called()
-        app.hotkey.poll_favorite.return_value = 1
         app.favorite_ids.side_effect = [OSError('busy'), ['foo', 'bar']]
         with self.assertRaises(OSError):
-            App.poll_hotkey(app)
-        App.poll_hotkey(app)
+            App.on_hotkey(app, 1)
+        App.on_hotkey(app, 1)
         app.invoke_action.assert_called_once_with('bar')
-        self.assertEqual(app.root.after.call_count, 102)
 
 
 if __name__ == '__main__':

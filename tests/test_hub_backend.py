@@ -1,4 +1,5 @@
 from datetime import datetime
+import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -18,6 +19,13 @@ class BackendTests(unittest.TestCase):
         self.usage = test_core.load('usage').Plugin(PluginContext(self.app, 'usage'))
         self.app.plugins.plugins.update(shortcuts=self.shortcuts, usage=self.usage)
         self.backend = HubBackend(self.app)
+
+    def test_exit_acknowledged_before_shutdown(self):
+        self.app.scheduler = Mock()
+        self.app.close = Mock()
+        self.assertEqual(self.backend.execute('app.exit', {}), '正在退出')
+        self.app.close.assert_not_called()
+        self.app.scheduler.call_later.assert_called_once_with(100, self.app.close)
 
     def test_snapshot_plain_json_and_failed_stats_not_zero(self):
         import json
@@ -236,7 +244,6 @@ class BackendTests(unittest.TestCase):
 
     def test_failed_scale_save_preserves_memory(self):
         self._prepare_resize(100, 100)
-        self.app.root = SimpleNamespace(winfo_screenwidth=lambda: 1920, winfo_screenheight=lambda: 1080)
         with patch.object(self.store, 'write_batch', side_effect=OSError('disk full')):
             with self.assertRaises(OSError):
                 self.backend.execute('settings.scale', {'scale': 1.0})
@@ -251,15 +258,15 @@ class BackendTests(unittest.TestCase):
             action.assert_called_once_with('lock')
 
     def test_self_pids_include_hub_not_external_apps(self):
-        self.app.renderer = SimpleNamespace(process=SimpleNamespace(pid=1111))
+        self.app.renderer = SimpleNamespace(widget=Mock())
         self.app.qt_hub_host = SimpleNamespace(process=SimpleNamespace(pid=2222))
-        self.assertTrue({1111, 2222}.issubset(self.usage._self_pids()))
+        self.assertTrue({os.getpid(), 2222}.issubset(self.usage._self_pids()))
         self.assertNotIn(3333, self.usage._self_pids())
 
 
 class HostTests(unittest.TestCase):
     def setUp(self):
-        self.app = SimpleNamespace(root=Mock(), qt_hub_editing=True)
+        self.app = SimpleNamespace(scheduler=Mock(), qt_hub_editing=True)
         self.report_error = Mock()
         self.host = QtHubHost(self.app, self.report_error)
         self.host.backend = Mock()
@@ -349,17 +356,27 @@ class HostTests(unittest.TestCase):
         self.assertTrue(self.host.outgoing.get_nowait()['ok'])
         self.host.backend.snapshot.assert_not_called()
 
+    def test_writer_wakes_for_shutdown_and_cancels_pending_poll(self):
+        import threading
+        self.host.connection = Mock()
+        self.host.job = pending = object()
+        self.host.writer = threading.Thread(target=self.host._write_loop, daemon=True)
+        self.host.writer.start()
+        self.host.close()
+        self.host.close()
+        self.assertFalse(self.host.writer.is_alive())
+        self.app.scheduler.cancel.assert_called_once_with(pending)
+
     def test_hidden_child_slows_polling_and_show_resumes(self):
         self.host.process = Mock()
         self.host.ready = True
         self.host.connection = Mock()
         self.host.connection.poll.return_value = False
-        self.host.app.root = Mock()
         self.host.poll()
-        self.host.app.root.after.assert_called_once_with(250, self.host.poll)
+        self.app.scheduler.call_later.assert_called_once_with(250, self.host.poll)
         self.host.show()
-        self.host.app.root.after_cancel.assert_called_once()
-        self.host.app.root.after.assert_called_with(40, self.host.poll)
+        self.app.scheduler.cancel.assert_called_once()
+        self.app.scheduler.call_later.assert_called_with(40, self.host.poll)
 
     def test_repeated_show_reuses_child_and_refresh_throttles(self):
         self.host.process = Mock()

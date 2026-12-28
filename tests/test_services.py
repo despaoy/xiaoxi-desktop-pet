@@ -198,15 +198,20 @@ class ServiceTests(unittest.TestCase):
         app.state, app.notifications = self.state, self.notifications
         app.root = Mock()
         app.bubble = bubble = Mock()
-        app.renderer = SimpleNamespace(ready=True, state=Mock())
+        app.store, app.queue = self.store, self.notifications.queue
+        app.pet_hidden, app.renderer_scale = False, .8
+        app.dialogue = SimpleNamespace(data={})
         self.notifications.publish('提醒', '一')
-        with patch('desktop_pet.app.messagebox.showinfo'):
+        self.assertTrue(app.renderer_context()['notificationBusy'])
+        with patch('desktop_pet.popups.QMessageBox.information'):
             app.toggle_dnd()
-        bubble.destroy.assert_called_once()
+        bubble.close.assert_called_once()
         self.assertIsNone(app.bubble)
         self.assertEqual(len(self.notifications.queue), 0)
         self.assertEqual(len(self.notifications.history), 1)
-        app.renderer.state.assert_called_once_with(notificationBusy=False, speechMs=0)
+        context = app.renderer_context()
+        self.assertTrue(context['dnd'])
+        self.assertFalse(context['notificationBusy'])
 
     def test_failed_app_focus_write_preserves_visible_state(self):
         from desktop_pet.app import App

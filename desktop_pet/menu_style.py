@@ -35,7 +35,7 @@ def shortcut_presentation(action_id, title):
 
 
 def display_scale(pixels_per_inch):
-    """Tk's measured DPI drives fonts AND dimensions once, not just font size."""
+    """Convert measured DPI to a bounded scale for physical-pixel previews only."""
     try:
         value = float(pixels_per_inch) / 96
     except (TypeError, ValueError, OverflowError):

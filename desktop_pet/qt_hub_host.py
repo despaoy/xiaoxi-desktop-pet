@@ -1,4 +1,4 @@
-"""Separate-process Qt hub. The existing Tk host remains the sole data owner."""
+"""Separate-process Qt hub. The main Qt process remains the sole data owner."""
 from collections import OrderedDict
 import importlib.util
 import json
@@ -17,7 +17,7 @@ BASE = Path(__file__).resolve().parent.parent
 
 
 def run(connection, motion_dir=None):
-    """Spawn target: no Store, PluginManager or Tk is created in this process."""
+    """Spawn target: no Store, PluginManager or pet renderer is created in this process."""
     from desktop_pet import windowing
     windowing.initialize()
     sys.path.insert(0, str(BASE / '.runtime-live2d'))
@@ -158,15 +158,12 @@ class QtHubHost:
         self.started_at = time.monotonic()
         self.writer = threading.Thread(target=self._write_loop, name='hub-pipe-writer', daemon=True)
         self.writer.start()
-        self.job = self.app.root.after(50, self.poll)
+        self.job = self.app.scheduler.call_later(50, self.poll)
         return True
 
     def _write_loop(self):
         while not self.stop_writer.is_set():
-            try:
-                message = self.outgoing.get(timeout=.2)
-            except queue.Empty:
-                continue
+            message = self.outgoing.get()
             if message is None:
                 return
             try:
@@ -189,8 +186,8 @@ class QtHubHost:
 
     def show(self, page=None, editor=None):
         if self.ready and not self.visible and self.job is not None:
-            self.app.root.after_cancel(self.job)
-            self.job = self.app.root.after(40, self.poll)
+            self.app.scheduler.cancel(self.job)
+            self.job = self.app.scheduler.call_later(40, self.poll)
         self.visible = True
         self.pending_page = page
         self.pending_editor = editor
@@ -286,6 +283,8 @@ class QtHubHost:
                     break
                 try:
                     self.handle(self.connection.recv())
+                    if self.closed:
+                        return
                 except EOFError as exc:
                     raise RuntimeError('小屋进程已断开连接') from exc
             if self.process is None or not self.process.is_alive():
@@ -298,7 +297,7 @@ class QtHubHost:
             self.on_failure(str(exc), was_visible)
             return
         interval = 80 if (self.visible and not self.minimized) or not self.ready else 250
-        self.job = self.app.root.after(interval, self.poll)
+        self.job = self.app.scheduler.call_later(interval, self.poll)
 
     def close(self):
         if self.closed:
@@ -306,18 +305,19 @@ class QtHubHost:
         self.send({'event': 'shutdown'})
         self.closed = True
         self.app.qt_hub_editing = False
-        if self.job is not None:
-            try:
-                self.app.root.after_cancel(self.job)
-            except Exception:
-                pass
-            self.job = None
+        self.app.scheduler.cancel(self.job)
+        self.job = None
         if self.process:
             self.process.join(timeout=.35)
             if self.process.is_alive():
                 self.process.terminate()
                 self.process.join(timeout=.35)
         self.stop_writer.set()
+        if self.writer:
+            try:
+                self.outgoing.put_nowait(None)
+            except queue.Full:
+                pass  # An active writer will see stop_writer on its next iteration.
         if self.connection:
             self.connection.close()
         if self.writer and self.writer is not threading.current_thread():

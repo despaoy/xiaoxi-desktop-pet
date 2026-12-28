@@ -1,6 +1,6 @@
 import os
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
@@ -62,6 +62,44 @@ class DesktopMotionTests(unittest.TestCase):
         m.update({'snap': True, 'smooth': False})
         m.release(self.screen)
         self.assertEqual(self.window.x(), -14)
+
+    def test_glide_requires_a_fast_release_and_keeps_bounds(self):
+        m = self.motion
+        for x, step, delay, smooth, expected in (
+            (200, 10, .001, True, 220),
+            (200, 80, .060, True, 360),
+            (200, 80, .001, False, 360),
+            (200, 80, .001, True, 446),
+            (750, 80, .001, True, 923),
+        ):
+            with self.subTest(x=x, step=step, delay=delay, smooth=smooth):
+                data = {'snap': False, 'smooth': smooth}
+                m.update(data)
+                self.assertEqual(data, {'smooth': smooth})
+                with patch('desktop_pet.window_motion.monotonic', side_effect=[0, .025, .05, .05+delay]):
+                    for i in range(3):
+                        self.window.move(x+step*i, 80)
+                        m.track_drag(self.screen)
+                    flick = m.release(self.screen)
+                    self.assertEqual(flick, smooth and step == 80 and delay < .045)
+                m.slide.setCurrentTime(m.slide.duration())
+                self.assertEqual(self.window.pos(), QPoint(expected, 80))
+
+    def test_drag_across_monitors_drops_previous_velocity(self):
+        self.motion.track_drag(self.screen)
+        self.window.move(200, 100)
+        self.motion.track_drag(Mock())
+        self.assertEqual(len(self.motion.samples), 1)
+
+    def test_stop_slide_reports_intermediate_point_once(self):
+        m = self.motion
+        m.release(self.screen)
+        m.slide.setCurrentTime(60)
+        current = self.window.pos()
+        m.stop_slide()
+        m.stop_slide()
+        self.assertEqual(self.window.pos(), current)
+        m.report_position.assert_called_once()
 
     def test_interrupted_fade_cannot_hide_again(self):
         m = self.motion

@@ -20,6 +20,16 @@ class WorkbenchTests(unittest.TestCase):
         t.window.apply_snapshot(t.backend.snapshot())
         self.page = t.window.page_widgets['workbench']
 
+    def test_gesture_slots_are_opt_in_and_independent(self):
+        rules = self.board.rules
+        for key in ('pet_tap', 'pet_drop', 'pet_flick'):
+            self.assertEqual(rules.bindings[key], '')
+        rules.execute('rules.bind', {'event':'pet_drop', 'clip':'nod'})
+        self.assertEqual(self.plugin.motion.events['pet_drop'], 'nod')
+        self.assertEqual(self.plugin.motion.events['pet_flick'], '')
+        rules.execute('rules.bind', {'event':'pet_drop', 'clip':''})
+        self.assertEqual(self.plugin.motion.events['pet_drop'], '')
+
     def test_pages_and_persistence(self):
         t = self.case
         t.window.resize(680, 460)

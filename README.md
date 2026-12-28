@@ -12,6 +12,10 @@
 
 开机自启、桌面快捷方式和更新完成后默认只显示角色。单击托盘图标可隐藏或恢复角色，右键托盘可「召回到当前屏幕」或「打开功能小屋」。隐藏角色不弹出小屋，计时与提醒继续运行。Ctrl + Alt + P 打开小屋。命令行可显式指定 --home 打开小屋，或用 --background 仅启动后台服务。
 
+「设置 → 角色显示」提供 60%、80%、100% 三档尺寸，也可拖动滑块微调。找回角色会把小汐移到鼠标所在屏幕右下角。开启「平滑动效与点击回弹」后，普通拖放便于精确定位，快速甩动最多滑行 86 个逻辑像素，按下可停住。
+
+「工作台 → 触发规则」预留单击角色、拖动松手、快速甩动三种事件，默认不绑定动画。可在动作库导入透明 WebP 后按事件绑定。它们沿用专注、静默、应用条件和事件冷却规则。双击、取消拖动不会触发单击。AI 视频请先固定镜头、移除背景、对齐足底和待机首尾姿态，再转成透明动画，建议 416 × 556、30 帧/秒。普通 MP4 无法直接导入。
+
 单击收放小屋，双击默认挥手（可在设置更改），中键点头。Ctrl + 单击进入工作台，Ctrl + 滚轮按 5% 缩放。右键开关菜单。菜单在打开时跟随小屋的深浅主题。数字键 1～3 执行上方快捷操作，方向键选择与进出子菜单，回车执行，H 打开小屋，W 打开工作台，Esc 收起。设置页的「拖动方式」默认是直接拖动，可改为按住 Shift 拖动或固定位置。固定位置时仍能单击、双击和使用右键菜单。
 
 应用限时按天提醒，同一上限当天只提示一次。修改上限后会重新判断，设为 0 可关闭。暂停统计期间不检查前台应用和限时。
@@ -25,22 +29,24 @@
 - 透明区域穿透只检查角色窗口内光标所在位置的透明度，方便点击后方应用。按住角色拖动时保持鼠标操作。
 - 边缘吸附以全部内置动画的可见范围为准，松手时距工作区边缘 20 个逻辑像素以内即可吸附。贴边缩放时保持位置，为尾巴摆动预留空间。超出内置动画范围的自定义素材可能被屏幕边缘裁切。
 - 全屏避让会在同屏前台程序持续全屏时暂时收起角色，退出后恢复。手动隐藏的角色不会自动出现。全屏期间可以从托盘主动召回。
-- 平滑显隐控制窗口淡入淡出和拖放后的吸附过渡。关闭后立即切换，不改变角色动画速度。
+- 「平滑动效与点击回弹」控制窗口淡入淡出、点击反馈和拖放过渡。关闭后不改变角色动画速度。
 
 ## 重新克隆与构建
 
 克隆指定版本可使用 git clone --branch v0.2.0 https://github.com/despaoy/xiaoxi-desktop-pet.git。跟随开发版本可直接克隆 main。
 
-在仓库根目录打开 PowerShell，使用安装了 Tk 的 Windows x64 Python 3.12，执行：
+使用 Windows x64 Python 3.12，在仓库根目录的 PowerShell 中运行以下命令。
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --target .build-tools PyInstaller==6.22.3
-.\.venv\Scripts\python.exe -m pip install --target .runtime Pillow pystray
-.\.venv\Scripts\python.exe -m pip install --target .runtime-live2d PySide6==6.12.0
+.\.venv\Scripts\python.exe -m pip install --target .runtime "Pillow>=10.0"
+.\.venv\Scripts\python.exe -m pip install --target .runtime-live2d PySide6-Essentials==6.12.0
 .\build-desktop.ps1
 .\install-desktop.ps1
 ```
+
+当前源码由主进程的 Qt 窗口直接播放透明 WebP，托盘、菜单和通知共用同一个事件循环。小屋首次打开时才启动独立 Qt 进程。`.runtime-live2d` 沿用原目录名，存放 Qt 依赖。详见[运行架构](docs/ARCHITECTURE.md)。
 
 完成依赖安装后也可通过「启动桌宠.cmd」调试源码。启动脚本优先使用项目的 `.venv`，从 `.runtime` 与 `.runtime-live2d` 加载依赖。源码默认使用项目的 `data/`，桌面快捷方式使用已安装的 EXE。
 

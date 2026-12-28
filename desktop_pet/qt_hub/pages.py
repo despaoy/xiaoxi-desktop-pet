@@ -2,7 +2,7 @@
 from datetime import date
 from PySide6.QtCore import Qt, QSignalBlocker, QTimer
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QGridLayout,
-    QCheckBox,QComboBox,QSlider,QSpinBox,QLineEdit,QDialog,
+    QCheckBox,QComboBox,QPushButton,QSlider,QSpinBox,QLineEdit,QDialog,
     QDialogButtonBox,QMessageBox,
     QProgressBar,QInputDialog)
 from .timer_card import TimerCard
@@ -217,13 +217,38 @@ class SettingsPage(QWidget):
         l=QVBoxLayout(self);l.setContentsMargins(0,0,0,0);l.setSpacing(15)
         l.addWidget(label('设置', 'heading'))
         display=Card('角色显示');self.visible=QCheckBox('显示桌面角色');self.visible.toggled.connect(lambda v:owner.dispatch('settings.visible',{'visible':v},self.visible))
-        self.scale=QSlider(Qt.Orientation.Horizontal);self.scale.setRange(50,125);self.scale_value=label('100%');self.scale.valueChanged.connect(lambda v:self.scale_value.setText(f'{v}%'))
-        self.scale_commit=QTimer(self);self.scale_commit.setSingleShot(True);self.scale_commit.setInterval(160)
+        self.recall = button('找回角色', 'eye')
+        self.recall.setToolTip('显示小汐并移到鼠标所在屏幕的右下角')
+        self.recall.clicked.connect(lambda: owner.dispatch('settings.recall', {}, self.recall))
+        display.layout.addWidget(row(self.visible, self.recall))
+
+        self.scale_group = QWidget()
+        sizes = QVBoxLayout(self.scale_group)
+        sizes.setContentsMargins(0, 0, 0, 0)
+        self.scale = QSlider(Qt.Orientation.Horizontal)
+        self.scale.setRange(50, 125)
+        self.scale.setAccessibleName('角色大小')
+        self.scale.setToolTip('拖动调整大小，也可按住 Ctrl 在角色上滚动鼠标')
+        self.scale_value = label('80%')
+        self.scale_presets = {}
+        for title, value in [('小巧', 60), ('标准', 80), ('放大', 100)]:
+            preset = QPushButton(f'{title} {value}%')
+            preset.setProperty('timerTab', True)
+            preset.setCheckable(True)
+            preset.setCursor(Qt.CursorShape.PointingHandCursor)
+            preset.clicked.connect(lambda _, v=value: self._apply_scale(v))
+            self.scale_presets[value] = preset
+        sizes.addWidget(row(label('角色大小'), self.scale, self.scale_value))
+        sizes.addWidget(row(*self.scale_presets.values()))
+        display.layout.addWidget(self.scale_group)
+        self.scale_commit = QTimer(self)
+        self.scale_commit.setSingleShot(True)
+        self.scale_commit.setInterval(160)
+        self.scale.valueChanged.connect(self._show_scale)
         self.scale.sliderPressed.connect(self.scale_commit.stop)
-        self.scale_commit.timeout.connect(lambda:owner.dispatch('settings.scale',{'scale':self.scale.value()/100},self.scale))
-        self.scale.actionTriggered.connect(lambda action:self.scale_commit.start() if not self.scale.isSliderDown() else None)
-        self.scale.sliderReleased.connect(lambda:owner.dispatch('settings.scale',{'scale':self.scale.value()/100},self.scale))
-        display.layout.addWidget(row(self.visible,label('角色大小'),self.scale,self.scale_value));l.addWidget(display)
+        self.scale_commit.timeout.connect(self._apply_scale)
+        self.scale.actionTriggered.connect(lambda _: self.scale_commit.start() if not self.scale.isSliderDown() else None)
+        self.scale.sliderReleased.connect(self._apply_scale)
         self.drag_mode = QComboBox()
         for title, mode in [('直接拖动', 'free'), ('按住 Shift 拖动', 'shift'), ('固定位置', 'locked')]:
             self.drag_mode.addItem(title, mode)
@@ -239,7 +264,7 @@ class SettingsPage(QWidget):
         for key, title, hint in (
             ('snap', '靠近屏幕边缘时吸附', '在屏幕边缘附近松开鼠标，角色会自动贴边。'),
             ('fullscreen', '全屏时自动避让', '同一屏幕上有全屏应用时暂时隐藏角色。'),
-            ('smooth', '显示与隐藏时淡入淡出', '关闭后即时显隐，拖放吸附也会立即完成。'),
+            ('smooth', '平滑动效与点击回弹', '点击轻弹、快速甩动后滑行、显隐淡入淡出。开启贴边吸附时会平滑靠边。'),
             ('passthrough', '透明区域允许点击穿透', '点击角色周围的透明区域时，直接操作下方窗口。'),
         ):
             box = QCheckBox(title)
@@ -279,21 +304,34 @@ class SettingsPage(QWidget):
         data=Card('本地数据');data.layout.addWidget(label('数据保存在本机。备份前请完全退出桌宠，再复制整个 data 文件夹。','muted'))
         opened=button('打开数据目录','folder');opened.clicked.connect(lambda:owner.dispatch('data.open',{},opened))
         data.layout.addWidget(opened);l.addWidget(data)
-        for card in (display,general,notify,shortcuts,self.plugins,data):l.removeWidget(card)
+        for card in (general,notify,shortcuts,self.plugins,data):l.removeWidget(card)
         run=Card('后台运行');run.layout.addWidget(label('收起小屋不会退出桌宠，计时和提醒继续运行。','muted'))
         quit_button=button('退出桌宠','close');quit_button.clicked.connect(owner.confirm_exit);run.layout.addWidget(quit_button)
         l.addWidget(CardColumns(display,general,desktop,self.motion_card,notify,shortcuts,self.plugins,data,run))
         self.focused.setText('专注模式：减少动作与闲聊')
         opened.setText('数据目录')
         l.addStretch()
+
+    def _show_scale(self, value):
+        self.scale_value.setText(f'{value}%')
+        for percent, preset in self.scale_presets.items():
+            set_checked(preset, percent == value)
+
+    def _apply_scale(self, value=None):
+        self.scale_commit.stop()
+        if value is not None:
+            self.scale.setValue(value)
+            self._show_scale(value)
+        self.owner.dispatch('settings.scale', {'scale': self.scale.value()/100}, self.scale_group)
+
     def update_snapshot(self,s):
         settings=s.get('settings',{})
         if not self.owner.is_pending(self.visible):set_checked(self.visible,settings.get('pet_visible',True))
-        if not self.scale.isSliderDown() and not self.scale_commit.isActive() and not self.owner.is_pending(self.scale):
-            with QSignalBlocker(self.scale):self.scale.setValue(round(settings.get('scale',1)*100))
-            self.scale_value.setText(f'{self.scale.value()}%')
-        self.scale.setEnabled(bool(settings.get('renderer_mode',False)) and not self.owner.is_pending(self.scale))
-        self.scale.setToolTip('桌面角色大小')
+        pending = self.owner.is_pending(self.scale_group)
+        if not self.scale.isSliderDown() and not self.scale_commit.isActive() and not pending:
+            self.scale.setValue(round(settings.get('scale', .8)*100))
+            self._show_scale(self.scale.value())
+        self.scale_group.setEnabled(bool(settings.get('renderer_mode')) and not pending)
         desktop = settings.get('desktop', {})
         for key, box in self.desktop_controls.items():
             if not self.owner.is_pending(box):

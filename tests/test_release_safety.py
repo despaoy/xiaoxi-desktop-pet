@@ -121,6 +121,10 @@ class ReleaseSafetyTests(unittest.TestCase):
         self.assertLess(script.index('tools/release_safety.py'), build)
         self.assertGreater(script.rindex('tools/release_safety.py'), build)
         self.assertNotIn('Copy-Item', script)
+        verify = script.index('$verified.ok')
+        self.assertLess(script.index('--check-runtime'), verify)
+        self.assertLess(verify, script.index('--quit'))
+        self.assertLess(verify, script.index('Move-Item'))
 
 
 if __name__ == '__main__':

@@ -24,50 +24,44 @@ def plugin_manifests(root):
 
 
 def check_assets(root):
-    from PIL import Image
+    from PySide6.QtGui import QImageReader
     from desktop_pet.companion import Dialogue
+    from desktop_pet.native_frames import _frames
     from desktop_pet.services.motion import CLIPS
+
     assets = root / 'assets'
     Dialogue(assets / 'language/zh-CN.json')
-    from xml.etree import ElementTree
-    for name in ('check.svg', 'expand.svg'):
-        if ElementTree.parse(assets / 'ui' / name).getroot().tag != '{http://www.w3.org/2000/svg}svg':
-            raise ValueError(f'Invalid vector icon: {name}')
-    for name in ('app-icon.ico', 'app-icon.png', 'menu-portrait-lavender.png'):
-        with Image.open(assets / 'ui' / name) as image:
-            image.load()
-    character = assets / 'character'
-    if not (character / 'idle.html').read_text(encoding='utf-8').strip():
-        raise ValueError('Empty WebP player')
+    for name in ('check.svg', 'expand.svg', 'app-icon.ico', 'app-icon.png', 'menu-portrait-lavender.png'):
+        reader = QImageReader(str(assets / 'ui' / name))
+        if reader.read().isNull():
+            raise ValueError(f'Invalid icon: {name} ({reader.errorString()})')
+
     size = None
     report = {}
     for name in ('idle', *CLIPS):
-        path = character / ('idle-clean.webp' if name == 'idle' else f'actions/{name}.webp')
-        with Image.open(path) as clip:
-            if clip.format != 'WEBP' or clip.n_frames < 2 or 'A' not in clip.getbands():
-                raise ValueError(f'Invalid transparent animation: {path.name}')
+        duration = frames = 0
+        for index, image, delay in _frames(name, None, root=assets / 'character'):
+            if not image.hasAlphaChannel() or delay <= 0:
+                raise ValueError(f'Invalid transparent animation: {name} frame {index + 1}')
             if size is None:
-                size = clip.size
-            if size != clip.size:
-                raise ValueError(f'Animation canvas mismatch: {path.name}')
-            duration = 0
-            for index in range(clip.n_frames):
-                clip.seek(index)
-                clip.load()
-                duration += clip.info['duration']
-            if duration <= 0 or (name in CLIPS and duration != CLIPS[name][1]):
-                raise ValueError(f'Animation duration mismatch: {name} ({duration} ms)')
-            report[name] = {'frames': clip.n_frames, 'ms': duration}
+                size = image.size()
+            if size != image.size():
+                raise ValueError(f'Animation canvas mismatch: {name} frame {index + 1}')
+            duration += delay
+            frames += 1
+        if frames < 2 or (name in CLIPS and duration != CLIPS[name][1]):
+            raise ValueError(f'Animation duration mismatch: {name} ({duration} ms)')
+        report[name] = {'frames': frames, 'ms': duration}
     return report
 
 
 def check_runtime(destination):
     try:
         from PySide6 import QtCore
-        # Preflight loads native libraries now, before replacing an existing install.
-        for name in ('PIL.ImageTk', 'pystray', 'PySide6.QtGui', 'PySide6.QtWidgets',
-                     'PySide6.QtNetwork', 'PySide6.QtWebChannel', 'PySide6.QtWebEngineCore',
-                     'PySide6.QtWebEngineWidgets', 'desktop_pet.qt_hub.window'):
+        from PySide6.QtWidgets import QApplication
+        # Exercise the platform plugin before the existing desktop app exits.
+        app = QApplication.instance() or QApplication([])
+        for name in ('PIL._webp', 'PySide6.QtSvg', 'desktop_pet.qt_hub.window'):
             import_module(name)
         root = Path(__file__).resolve().parent.parent
         checked_plugins = []
@@ -75,7 +69,21 @@ def check_runtime(destination):
             load_plugin_class(key, source)
             checked_plugins.append(key)
         animations = check_assets(root)
-        result = {'ok': True, 'qt': QtCore.__version__, 'appearance': 'idle-clean.webp', 'plugins': checked_plugins,
+        # Exercise bundled imports and a fresh database without touching the live profile.
+        from tempfile import TemporaryDirectory
+        from desktop_pet.app import App
+        from desktop_pet.hub_backend import HubBackend
+        with TemporaryDirectory() as temp:
+            desktop = App(Path(temp), smoke=True)
+            try:
+                if any(r['status'] != '运行中' for r in desktop.plugins.records):
+                    raise RuntimeError(desktop.plugins.records)
+                if error := HubBackend(desktop).snapshot()['usage']['error']:
+                    raise RuntimeError(error)
+            finally:
+                desktop.close()
+        result = {'ok': True, 'qt': QtCore.__version__, 'platform': app.platformName(),
+                  'appearance': 'idle-clean.webp', 'plugins': checked_plugins,
                   'animations': animations}
     except Exception:
         result = {'ok': False, 'error': traceback.format_exc()}

@@ -1,8 +1,9 @@
 # Qt hub host protocol
 
-The Tk main process is the sole owner of SQLite, plugins, timer services and OS
-commands. A spawned Qt process receives JSON-compatible snapshots and sends
-allowlisted intents. No Qt/Tk event loops share a process. The child does not
+The main Qt process owns SQLite, plugins, timers and OS commands. Its event loop
+also serves the transparent WebP widget, tray, menu and notifications. The hub
+starts in a separate Qt process on demand. It receives JSON-compatible snapshots
+and sends allowlisted intents. The child does not
 open the database, load plugins, or write application data. The Qt theme preference uses QSettings.
 
 ## Messages
@@ -20,9 +21,9 @@ Child lifecycle: `{event: "ready"}`, `{event: "error", error: string}`.
 `HubWindow(send_command)` exposes `apply_snapshot`, `apply_result`, and
 `select_page`. Close hides the window and sends `window.close`, not app exit.
 Request IDs are deduplicated in the host (last 256). Requests are bounded to
-65,536 JSON characters. The Tk thread dispatches commands and collects worker results. A bounded background
-writer prevents a blocked child from hanging Tk. Startup timeout is 12 seconds;
-missing PySide6, process failure or IPC errors trigger an error dialog and a log entry.
+65,536 JSON characters. The main Qt thread dispatches commands and collects worker results. A bounded background
+writer prevents a blocked child from blocking the desktop UI. The hub has 12 seconds to start.
+Startup failures and IPC errors trigger an error dialog and a log entry.
 The next open request starts a fresh Qt process. Explicit exit stops the child before closing SQLite.
 
 ## Desktop interaction preferences
@@ -31,7 +32,7 @@ The settings snapshot includes a desktop object with snap, smooth, fullscreen an
 passthrough booleans (enabled by default). The settings.desktop request takes
 one key and an enabled boolean. Fullscreen suppression is temporary and never
 overwrites the explicit visibility choice. A tray recall overrides the active
-fullscreen session. The renderer snaps using the combined visible bounds of the built-in animations in logical work-area coordinates.
+fullscreen session. The native character window snaps using the combined visible bounds of the built-in animations in logical work-area coordinates.
 
 ## Allowlist and payloads
 
@@ -61,8 +62,9 @@ fullscreen session. The renderer snaps using the combined visible bounds of the 
 - `settings.behavior`: `{key,enabled:bool}`; key is actions or responses.
 - `settings.frequency`: `{value}` (low, normal or high).
 - `settings.drag_mode`: {mode}, one of free, shift or locked. The host applies the saved mode on renderer readiness.
+- `settings.recall` shows the character on the pointer’s screen.
 - `settings.visible`: `{visible:bool}`; `settings.scale`: `{scale}` (0.5–1.25,
-  WebP renderer only); `settings.favorites`: `{ids}` (up to four unique registered IDs);
+  requires an active renderer); `settings.favorites`: `{ids}` (up to four unique registered IDs);
   `settings.double_click`: `{id}` (registered companion action).
 - `plugin.enabled`: `{id,enabled:bool}`; applies on restart, does not hot unload.
 - `language.save`: `{kind,key,lines}`; kind is events/actions and key must exist.

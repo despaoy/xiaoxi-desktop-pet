@@ -1,6 +1,6 @@
 """Five categories, a compact home, and alternate entrances to shared actions."""
 import logging
-from tkinter import messagebox
+from PySide6.QtWidgets import QMessageBox
 from desktop_pet.actions import Action
 from desktop_pet.action_usage import record_usage
 from desktop_pet.ui import safe
@@ -9,10 +9,7 @@ from desktop_pet.menu import ContextMenu
 def apply_dnd(app, enabled):
     app.notifications.set_dnd(enabled)
     if enabled and app.bubble:
-        app.bubble.destroy()
-        app.bubble = None
-        if app.renderer and app.renderer.ready:
-            app.renderer.state(notificationBusy=False, speechMs=0)
+        app.dismiss_bubble()
 
 
 class Navigation:
@@ -36,13 +33,13 @@ class Navigation:
     def close_context_popup(self, event=None):
         popup = getattr(self, 'context_popup', None)
         self.context_popup = None
-        if popup is not None and popup.winfo_exists():
-            popup.destroy()
+        if popup is not None:
+            popup.close()
         return 'break'
 
     def toggle_context_popup(self, x, y):
         popup = getattr(self, 'context_popup', None)
-        if popup is not None and popup.winfo_exists():
+        if popup is not None:
             self.close_context_popup()
             return
         self.context_popup = ContextMenu(self, x, y)
@@ -82,10 +79,15 @@ class Navigation:
             key = self.store.get('navigation.double_click', 'companion.wave')
             self.invoke_action(key)
         else:
-            self.click_job = self.root.after(280, self.single_pet_click)
+            self.click_job = self.scheduler.call_later(280, self.single_pet_click)
+
+    def gesture_response(self, event):
+        if self.workbench.rules.bindings.get(event):
+            self.character_response(event)
 
     def single_pet_click(self):
         self.click_job = None
+        self.gesture_response('pet_tap')
         host = self.qt_hub_host
         if host and not host.closed and host.visible and not host.minimized:
             self.close_hub()
@@ -97,7 +99,7 @@ class Navigation:
     def cancel_pet_click(self):
         self.second_press = False
         if self.click_job:
-            self.root.after_cancel(self.click_job)
+            self.scheduler.cancel(self.click_job)
             self.click_job = None
 
     def show_hub(self, category=None, *, editor=None):
@@ -128,9 +130,8 @@ class Navigation:
         self.qt_hub_host = None
         self.qt_hub_editing = False
         logging.error('Hub unavailable (visible=%s): %s', was_visible, reason)
-        messagebox.showerror('小汐 · 功能小屋不可用',
-                             f'{reason or "小屋连接中断"}\n\n请重新打开小屋重试。详细信息见 app.log。',
-                             parent=self.root)
+        QMessageBox.critical(self.root, '小汐 · 功能小屋不可用',
+                             f'{reason or "小屋连接中断"}\n\n请重新打开小屋重试。详细信息见 app.log。')
 
     def refresh_navigation(self):
         host = self.qt_hub_host
@@ -151,13 +152,15 @@ class Navigation:
             if self.renderer:
                 self.renderer.pending_clip = None
         elif getattr(self, 'background', False):
-            # Login starts only the tray and services. Create WebEngine once,
+            # Login starts only the tray and services. Create the character window once,
             # when the user actually requests the desktop character.
             self.background = False
             if self.renderer is None and self.renderer_mode:
                 self.start_renderer()
         if self.renderer:
             self.renderer.state(visible=not self.pet_hidden)
+        if getattr(self, 'tray', None):
+            self.tray.refresh()
 
     def toggle_pet_visibility(self):
         self.set_pet_hidden(not (self.pet_hidden or getattr(self, 'pet_occluded', False)))

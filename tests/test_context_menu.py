@@ -1,24 +1,38 @@
-"""Menu logic plus real Tk integration (explicitly skipped without a display)."""
+"""Exercise the real Qt popup, including keyboard, focus and high DPI rendering."""
+import os
 import tempfile
-import tkinter as tk
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
+
 from desktop_pet.actions import Action, ActionRegistry, CATEGORIES
 from desktop_pet.action_usage import record_usage
-from desktop_pet.menu import DARK, LIGHT, Card, ContextMenu, QuickButton, Row, clamp_position, avoid_rectangles, popup_anchor
+from desktop_pet.menu import DARK, LIGHT, Button, Card, ContextMenu, clamp_position, avoid_rectangles, popup_anchor
 from desktop_pet.storage import Store
+
+
+def render(widget, scale):
+    image = QImage(round(widget.width()*scale), round(widget.height()*scale), QImage.Format_ARGB32)
+    image.setDevicePixelRatio(scale)
+    image.fill(Qt.transparent)
+    with QPainter(image) as painter:
+        widget.render(painter, QPoint())
+    return image
 
 
 class GeometryTests(unittest.TestCase):
     def test_live_qt_bounds_override_logical_saved_coordinates(self):
-        app = SimpleNamespace(renderer_window_id=123, pet_x=1410, pet_y=605,
-                              pet_width=350, pet_height=420)
-        physical = ((2115, 907, 2640, 1537), (0, 0, 2880, 1560))
-        with patch('desktop_pet.menu.native_window_bounds', return_value=physical) as bounds:
-            self.assertEqual(popup_anchor(app), physical)
-            bounds.assert_called_once_with(123)
+        widget = Mock()
+        widget.frameGeometry.return_value = QRect(-1800, 360, 260, 280)
+        widget.screen().availableGeometry.return_value = QRect(-1920, 0, 1920, 1040)
+        app = SimpleNamespace(renderer=SimpleNamespace(widget=widget), pet_x=0, pet_y=0)
+        self.assertEqual(popup_anchor(app), ((-1800, 360, -1540, 640), (-1920, 0, 0, 1040)))
 
     def test_popup_avoids_pet_at_all_screen_edges(self):
         for left, top in ((0, 0), (980, 0), (0, 500), (980, 500), (500, 300)):
@@ -45,87 +59,11 @@ class GeometryTests(unittest.TestCase):
     def test_normal_position_preserved(self):
         self.assertEqual(clamp_position(100, 200, 230, 340, 1280, 900), (100, 200))
 
-    def test_replacing_pending_hover_cancels_old_job(self):
-        menu = object.__new__(ContextMenu)
-        menu.submenu_job, menu.flyout, menu.active_anchor = 'old', None, None
-        menu.after_cancel, menu.after = Mock(), Mock(return_value='new')
-        anchor = Mock()
-        menu.schedule_submenu(anchor)
-        menu.after_cancel.assert_called_once_with('old')
-        self.assertEqual(menu.submenu_job, 'new')
 
-    def test_close_submenu_clears_anchor_and_pending_job(self):
-        menu = object.__new__(ContextMenu)
-        flyout = Mock()
-        menu.submenu_job, menu.flyout, menu.active_anchor = 'pending', flyout, Mock()
-        menu.after_cancel = Mock()
-        menu.close_submenu()
-        self.assertIsNone(menu.flyout)
-        self.assertIsNone(menu.active_anchor)
-        self.assertIsNone(menu.submenu_job)
-        flyout.destroy.assert_called_once_with()
-
-    def test_disabled_row_does_not_execute_or_close(self):
-        row = object.__new__(Row)
-        row.enabled = False
-        row.menu, row.command = Mock(), Mock()
-        self.assertIsNone(row._click())
-        row.command.assert_not_called()
-        row.menu.close.assert_not_called()
-
-    def test_quick_button_uses_shared_invocation_once(self):
-        button = object.__new__(QuickButton)
-        app = Mock()
-        button.menu, button.action = SimpleNamespace(app=app), SimpleNamespace(id='companion.idle')
-        self.assertEqual(button._activate(), 'break')
-        app.invoke_action.assert_called_once_with('companion.idle')
-
-    def test_card_destroy_cancels_animation_jobs_once(self):
-        card = object.__new__(Card)
-        card._card_destroyed = False
-        card.animation_jobs = ['fade1', 'fade2']
-        card.after_cancel = Mock()
-        with patch.object(tk.Toplevel, 'destroy') as destroy:
-            card.destroy()
-            card.destroy()
-        self.assertEqual(card.after_cancel.call_count, 2)
-        self.assertEqual(card.animation_jobs, [])
-        destroy.assert_called_once_with()
-
-    def test_keyboard_category_enters_first_enabled_submenu_row(self):
-        row = object.__new__(Row)
-        first, disabled = Mock(enabled=True), Mock(enabled=False)
-        row.enabled, row.category = True, 'companion'
-        row.menu = Mock(flyout=SimpleNamespace(action_rows=[disabled, first]))
-        row._click(SimpleNamespace(keysym='Right'))
-        first.focus_set.assert_called_once_with()
-        disabled.focus_set.assert_not_called()
-
-    def test_focus_inside_flyout_keeps_menu_open(self):
-        menu = object.__new__(ContextMenu)
-        menu.focus_job = 'pending'
-        menu.winfo_exists = lambda: True
-        menu.flyout = SimpleNamespace(master=None)
-        menu.focus_get = lambda: SimpleNamespace(master=menu.flyout)
-        menu.close = Mock()
-        menu._check_focus()
-        menu.close.assert_not_called()
-
-    def test_focus_outside_menu_closes_it(self):
-        menu = object.__new__(ContextMenu)
-        menu.focus_job, menu.flyout = 'pending', None
-        menu.winfo_exists, menu.focus_get, menu.close = lambda: True, lambda: None, Mock()
-        menu._check_focus()
-        menu.close.assert_called_once_with()
-
-
-class MenuTkTests(unittest.TestCase):
+class MenuQtTests(unittest.TestCase):
     def setUp(self):
-        try:
-            self.root = tk.Tk()
-        except tk.TclError as exc:
-            self.skipTest(f'Real Tk menu needs a display: {exc}')
-        self.root.withdraw()
+        self.qt = QApplication.instance() or QApplication([])
+        self.root = QWidget()
         self.temp = tempfile.TemporaryDirectory()
         self.store = Store(self.temp.name)
         self.app = SimpleNamespace(root=self.root, store=self.store,
@@ -147,179 +85,207 @@ class MenuTkTests(unittest.TestCase):
         self.app.invoke_action = invoke
 
     def tearDown(self):
-        if hasattr(self, 'store'):
-            self.store.close()
-            self.temp.cleanup()
-            self.root.destroy()
+        if self.app.context_popup:
+            self.app.context_popup.close()
+        self.root.close()
+        self.root.deleteLater()
+        self.qt.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.store.close()
+        self.temp.cleanup()
 
     def open(self, x=100, y=100):
         menu = ContextMenu(self.app, x, y)
         self.app.context_popup = menu
-        self.root.update()
+        self.qt.processEvents()
         return menu
 
+    def test_replacing_hover_and_cancel(self):
+        menu = self.open()
+        menu.schedule_submenu(menu.rows[0])
+        menu.schedule_submenu(menu.rows[1])
+        self.assertIs(menu.pending, menu.rows[1])
+        menu.hover.timeout.emit()
+        self.assertIs(menu.active_anchor, menu.rows[1])
+        menu.close_submenu()
+        self.assertIsNone(menu.flyout)
+        self.assertIsNone(menu.active_anchor)
+        self.assertIsNone(menu.pending)
+        self.assertFalse(menu.hover.isActive())
+
+    def test_disabled_row_does_not_execute_or_close(self):
+        action = self.app.registry.items['companion.idle']
+        action.enabled = lambda: False
+        menu = self.open()
+        menu.open_submenu(menu.rows[0])
+        row = menu.flyout.rows[0]
+        self.assertFalse(row.isEnabled())
+        row.click()
+        action.callback.assert_not_called()
+        self.assertIs(self.app.context_popup, menu)
+
+    def test_quick_button_uses_shared_invocation_once(self):
+        self.app.invoke_action = Mock()
+        menu = self.open()
+        menu.quick_buttons[0].click()
+        self.app.invoke_action.assert_called_once_with(menu.quick_actions[0].id)
+        self.assertIsNone(self.app.context_popup)
+
+    def test_keyboard_category_enters_first_enabled_submenu_row(self):
+        self.app.registry.items['companion.idle'].enabled = lambda: False
+        menu = self.open()
+        QTest.keyClick(menu, Qt.Key_Down)
+        self.assertIs(menu.focusWidget(), menu.rows[0])
+        QTest.keyClick(menu.rows[0], Qt.Key_Right)
+        self.qt.processEvents()
+        flyout = menu.flyout
+        self.assertIs(flyout.focusWidget(), flyout.rows[1])
+        QTest.keyClick(flyout.rows[1], Qt.Key_Up)
+        self.assertIs(flyout.focusWidget(), flyout.rows[-1])
+        QTest.keyClick(flyout.rows[-1], Qt.Key_Left)
+        self.assertIsNone(menu.flyout)
+        self.assertFalse(menu.hover.isActive())
+
     def test_theme_on_open_is_shared_with_flyout_and_hover(self):
-        for palette in (DARK, LIGHT):
-            with patch('desktop_pet.menu.menu_palette', return_value=palette):
+        for colors in (LIGHT, DARK):
+            with patch('desktop_pet.menu.menu_palette', return_value=colors):
                 menu = self.open()
-            self.assertEqual(menu.body.cget('bg'), palette.card)
-            self.assertEqual(menu.quick_buttons[0].cget('bg'), palette.card)
-            menu.open_submenu(menu.category_rows['companion'])
-            self.root.update()
-            self.assertEqual(menu.flyout.body.cget('bg'), palette.card)
-            row = menu.flyout.action_rows[0]
-            row.set_hover(True)
-            self.assertEqual(row.cget('bg'), palette.hover)
-            row.set_hover(False)
-            self.assertEqual(row.cget('bg'), palette.card)
+            self.assertEqual(menu.colors, colors)
+            menu.open_submenu(menu.rows[0])
+            self.assertEqual(menu.flyout.colors, colors)
+            self.assertEqual(render(menu.rows[0], 1).pixelColor(6, 10).name(), colors.hover)
             menu.close()
 
     def test_layout_and_all_submenu_actions_are_reachable(self):
         menu = self.open()
         self.assertEqual(set(menu.category_rows), set(CATEGORIES))
         self.assertEqual(len(menu.quick_buttons), 3)
-        menu.open_submenu(menu.category_rows['companion'])
-        self.root.update()
-        self.assertEqual(len(menu.flyout.action_rows), len(self.app.registry.category('companion')))
-        self.assertEqual(menu.flyout.action_rows[-1].text.cget('text'), '其他动作 11')
-        def texts(widget):
-            result = []
-            if isinstance(widget, (tk.Label, tk.Button)):
-                result.append(widget.cget('text'))
-            for child in widget.winfo_children():
-                result += texts(child)
-            return result
-        self.assertFalse(any('完整页面' in text for text in texts(menu.flyout)))
-
-    def test_desktop_click_closes_even_with_stale_tk_focus(self):
-        menu = self.open()
-        observer = menu.pointer_observer
-        menu.focus_get = lambda: menu
-        observer.events.put((0, 0))
-        menu.after_cancel(menu.pointer_job)
-        menu._check_pointer()
+        menu.open_submenu(menu.rows[0])
+        self.assertEqual(len(menu.flyout.rows), len(self.app.registry.category('companion')))
+        self.assertEqual(menu.flyout.rows[-1].text(), '其他动作 11')
+        texts = [w.text() for kind in (Button, QLabel) for w in menu.flyout.findChildren(kind)]
+        self.assertFalse(any('完整页面' in text for text in texts))
+        QTest.mouseClick(menu.flyout.rows[-1], Qt.LeftButton)
+        self.app.registry.items['companion.extra.11'].callback.assert_called_once()
         self.assertIsNone(self.app.context_popup)
-        self.assertTrue(observer.stopped.is_set())
-        self.assertFalse(menu.winfo_exists())
 
-    def test_click_in_flyout_does_not_dismiss(self):
+    def test_desktop_click_even_with_stale_focus_and_observer_teardown(self):
         menu = self.open()
-        menu.open_submenu(menu.category_rows['companion'])
-        self.root.update()
-        menu.pointer_observer.events.put((menu.flyout.winfo_rootx() + 20,
-                                         menu.flyout.winfo_rooty() + 20))
-        menu.after_cancel(menu.pointer_job)
-        menu._check_pointer()
+        menu.setFocus()
+        self.qt.sendEvent(self.qt, QEvent(QEvent.ApplicationDeactivate))
+        self.assertIsNone(self.app.context_popup)
+        self.assertFalse(menu.isVisible())
+        self.qt.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.qt.sendEvent(self.qt, QEvent(QEvent.ApplicationDeactivate))
+
+    def test_click_in_flyout_does_not_dismiss_but_right_click_does(self):
+        menu = self.open()
+        menu.open_submenu(menu.rows[0])
+        QTest.mouseClick(menu.flyout, Qt.LeftButton, pos=QPoint(6, 6))
         self.assertIs(self.app.context_popup, menu)
+        QTest.mouseClick(menu.flyout, Qt.RightButton, pos=QPoint(6, 6))
+        self.assertIsNone(self.app.context_popup)
 
-    def test_windows_observer_installs_and_stops(self):
-        import os
-        if os.name != 'nt':
-            self.skipTest('Windows hook')
+    def test_small_screen_keyboard_scroll_and_reminder_detail(self):
         menu = self.open()
-        observer = menu.pointer_observer
-        self.assertTrue(observer.ready.wait(2))
-        self.assertIsNone(observer.error)
-        menu.close()
-        observer.thread.join(2)
-        self.assertFalse(observer.thread.is_alive())
+        menu.placement_area = (0, 0, 400, 210)
+        menu.open_submenu(menu.rows[0], True)
+        self.qt.processEvents()
+        flyout = menu.flyout
+        self.assertLessEqual(flyout.height(), 210)
+        QTest.keyClick(flyout.rows[0], Qt.Key_Up)
+        bar = flyout.scroll.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        self.assertEqual(bar.value(), bar.maximum())
+        self.store.set('plugin.productivity.reminders', [
+            {'title': '旧提醒', 'due': '2026-01-01T08:30', 'done': True},
+            {'title': '开会', 'due': '2026-01-01T10:30'},
+        ])
+        menu.open_submenu(menu.category_rows['productivity'])
+        self.assertIn('下次提醒 10:30 · 开会', [w.toolTip() for w in menu.flyout.findChildren(QLabel)])
 
-    def test_actual_text_boxes_and_portrait_at_multiple_tk_scales(self):
-        original = self.root.tk.call('tk', 'scaling')
-        self.app.registry.items['productivity.focus'].label = '继续休息'
-        self.app.registry.items['companion.idle'].label = '显示桌宠'
-        try:
-            for scale in (1, 1.25, 1.5, 2):
-                self.root.tk.call('tk', 'scaling', scale * 96 / 72)
-                menu = self.open()
-                for button in menu.quick_buttons:
-                    text_items = [item for item in button.find_all() if button.type(item) == 'text']
-                    self.assertEqual(len(text_items), 1)
-                    self.assertEqual(button.itemcget(text_items[0], 'text').replace('\n', ''), button.label)
-                    self.assertNotIn('…', button.label)
-                    x1, _, x2, _ = button.bbox(text_items[0])
-                    self.assertGreaterEqual(x1, 0)
-                    self.assertLessEqual(x2, button.winfo_width())
-                self.assertIsNotNone(menu.avatar_image)
-                self.assertLessEqual(menu.avatar_image.width(), round(46*menu.scale))
-                for row in menu.category_rows.values():
-                    import tkinter.font as tkfont
-                    font = tkfont.Font(font=row.text.cget('font'))
-                    self.assertLessEqual(font.measure(row.text.cget('text')), row.text.winfo_width())
-                menu.close()
-        finally:
-            self.root.tk.call('tk', 'scaling', original)
+    def test_focus_leaving_flyout_closes_entire_menu(self):
+        menu = self.open()
+        menu.open_submenu(menu.rows[0], True)
+        self.qt.sendEvent(menu.flyout, QEvent(QEvent.WindowActivate))
+        self.assertIs(self.app.context_popup, menu)
+        self.qt.sendEvent(self.root, QEvent(QEvent.WindowActivate))
+        self.assertIsNone(self.app.context_popup)
+
+    def test_pet_press_preserves_menu_until_renderer_dismiss(self):
+        self.app.renderer = Mock(widget=QWidget(), ready=True)
+        menu = self.open()
+        self.app.renderer.state.assert_called_once_with(menuOpen=True)
+        QTest.mousePress(self.app.renderer.widget, Qt.RightButton)
+        self.assertIs(self.app.context_popup, menu)
+        QTest.mouseRelease(self.app.renderer.widget, Qt.RightButton)
+        menu.close()
+        self.app.renderer.state.assert_called_with(menuOpen=False)
+
+    def test_actual_text_boxes_and_portrait_at_multiple_scales(self):
+        menu = self.open()
+        self.assertFalse(menu.avatar.pixmap().isNull())
+        self.assertEqual(menu.avatar.width(), 32)
+        for scale in (1, 1.25, 1.5, 2):
+            self.assertEqual(render(menu, scale).width(), round(menu.width()*scale))
+            for button in menu.quick_buttons + menu.rows:
+                self.assertNotIn('…', button.text())
+                width = button.fontMetrics().horizontalAdvance(button.text())
+                self.assertLessEqual(width + (20 if button.tile else 56), button.width())
+
+    def test_card_width_and_antialiased_corners(self):
+        for width in (260, 390, 520):
+            card = Card(self.app, width)
+            card.body.addWidget(QLabel('示例'))
+            card.finish(10, 10)
+            self.assertEqual(card.width(), width)
+            for scale in (1, 1.5, 2):
+                image = render(card, scale)
+                self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                self.assertEqual(image.pixelColor(image.width()//2, 10).alpha(), 255)
+                self.assertTrue(any(0 < image.pixelColor(x, y).alpha() < 255
+                                    for x in range(round(12*scale)) for y in range(round(12*scale))))
+            card.close()
+            self.assertEqual(card.fade.state(), card.fade.State.Stopped)
 
     def test_ranking_snapshot_stable_until_next_open(self):
         menu = self.open()
         ids = [a.id for a in menu.quick_actions]
-        for _ in range(10):
-            record_usage(self.store, 'usage.today')
+        record_usage(self.store, 'usage.today')
         self.assertEqual([a.id for a in menu.quick_actions], ids)
         menu.close()
         menu = self.open()
         self.assertEqual(menu.quick_actions[0].id, 'usage.today')
-        menu.quick_buttons[0]._activate()
-        self.app.registry.items['usage.today'].callback.assert_called_once_with()
-        self.assertIsNone(self.app.context_popup)
 
     def test_bottom_right_bounds_and_repeated_close_escape(self):
+        area = self.root.screen().availableGeometry()
         for _ in range(3):
-            menu = self.open(self.root.winfo_screenwidth()-2, self.root.winfo_screenheight()-2)
-            self.assertLessEqual(menu.winfo_rootx() + menu.winfo_width(), self.root.winfo_screenwidth())
-            self.assertLessEqual(menu.winfo_rooty() + menu.winfo_height(), self.root.winfo_screenheight())
-            menu.open_submenu(menu.category_rows['companion'])
-            self.root.update()
-            self.assertGreaterEqual(menu.flyout.winfo_rootx(), 0)
-            self.assertLessEqual(menu.flyout.winfo_rooty()+menu.flyout.winfo_height(), self.root.winfo_screenheight())
-            menu.focus_force()
-            menu.event_generate('<Escape>')
-            self.root.update()
+            menu = self.open(area.right(), area.bottom())
+            menu.open_submenu(menu.rows[-1])
+            self.assertTrue(area.contains(menu.frameGeometry()))
+            self.assertTrue(area.contains(menu.flyout.frameGeometry()))
+            QTest.keyClick(menu.flyout, Qt.Key_Escape)
+            menu.close()
             self.assertIsNone(self.app.context_popup)
 
-    def test_focus_leaving_flyout_closes_entire_menu(self):
-        menu = self.open()
-        menu.open_submenu(menu.category_rows['companion'])
-        menu.flyout.action_rows[0].focus_force()
-        self.root.update()
-        other = tk.Toplevel(self.root)
-        other.focus_force()
-        self.root.after(180, self.root.quit)
-        self.root.mainloop()
-        self.assertIsNone(self.app.context_popup)
-        other.destroy()
-
     def test_immediate_close_cancels_pending_fade_callbacks(self):
-        errors = []
-        self.root.report_callback_exception = lambda *args: errors.append(args)
-        for _ in range(3):
-            menu = ContextMenu(self.app, 10, 10)
-            self.app.context_popup = menu
-            menu.close()
-        self.root.after(40, self.root.quit)
-        self.root.mainloop()
-        self.assertEqual(errors, [])
+        menu = self.open()
+        menu.schedule_submenu(menu.rows[0])
+        menu.close()
+        self.assertEqual(menu.fade.state(), menu.fade.State.Stopped)
+        self.assertFalse(menu.hover.isActive())
+        self.qt.processEvents()
+        self.assertIsNone(self.app.context_popup)
 
     def test_keyboard_and_menu_state(self):
-        self.app.renderer = Mock(ready=True)
+        self.app.invoke_action = Mock()
         menu = self.open()
-        self.app.renderer.state.assert_called_once_with(menuOpen=True)
-        menu.focus_force()
-        menu.event_generate('<Down>')
-        self.root.update()
-        self.assertIs(menu.focus_get(), next(iter(menu.category_rows.values())))
-        menu.event_generate('<Key-w>')
-        self.root.update()
-        self.app.renderer.state.assert_called_with(menuOpen=False)
-        self.app.show_hub.assert_called_once_with('workbench')
+        QTest.keyClick(menu, Qt.Key_2)
+        self.app.invoke_action.assert_called_once_with(menu.quick_actions[1].id)
         self.assertIsNone(self.app.context_popup)
 
     def test_home_callback_closes_then_opens_existing_home(self):
-        menu = self.open()
-        menu._open_home()
+        self.app.show_hub.side_effect = lambda *args: self.assertIsNone(self.app.context_popup)
+        QTest.keyClick(self.open(), Qt.Key_H)
         self.app.show_hub.assert_called_once_with()
-        self.assertIsNone(self.app.context_popup)
-
-
-if __name__ == '__main__':
-    unittest.main()
+        QTest.keyClick(self.open(), Qt.Key_W)
+        self.app.show_hub.assert_called_with('workbench')

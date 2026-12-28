@@ -7,11 +7,11 @@ from desktop_pet.services.timer import TimerService
 
 
 class MenuTimerTests(unittest.TestCase):
-    tearDown = test_context_menu.MenuTkTests.tearDown
-    open = test_context_menu.MenuTkTests.open
+    tearDown = test_context_menu.MenuQtTests.tearDown
+    open = test_context_menu.MenuQtTests.open
 
     def setUp(self):
-        test_context_menu.MenuTkTests.setUp(self)
+        test_context_menu.MenuQtTests.setUp(self)
         self.timer = TimerService(self.store, lambda value: None)
         self.app.plugins = SimpleNamespace(plugins={'productivity': SimpleNamespace(timer=self.timer)})
 
@@ -19,39 +19,39 @@ class MenuTimerTests(unittest.TestCase):
         self.timer.start(25)
         menu = self.open()
         strip = menu.timer_strip
-        strip.controls[5].invoke()
+        strip.controls[5].click()
         self.assertEqual(self.timer.current['minutes'], 30)
-        strip.controls[-5].invoke()
+        strip.controls[-5].click()
         self.assertEqual(self.timer.current['minutes'], 25)
         self.timer.stop()
         self.timer.start(35)
-        strip.controls[5].invoke()
+        strip.controls[5].click()
         self.assertEqual(self.timer.current['minutes'], 35)
-        self.assertIn('变化', strip.caption.cget('text'))
+        self.assertIn('变化', strip.caption.text())
         menu.close()
 
     def test_paused_time_bounds_and_dpi(self):
         self.timer.start(5, kind='休息')
         self.timer.toggle_pause()
         for scale in (1, 1.5, 2):
-            self.root.tk.call('tk', 'scaling', scale * 96 / 72)
             menu = self.open()
             strip = menu.timer_strip
-            self.assertEqual(strip.controls[-5].cget('state'), 'disabled')
-            self.assertIn('暂停', strip.caption.cget('text'))
-            strip.controls[5].invoke()
+            self.assertEqual(strip.controls[-5].isEnabled(), False)
+            self.assertIn('暂停', strip.caption.text())
+            strip.controls[5].click()
             self.assertTrue(self.timer.current['paused'])
             self.assertGreater(self.timer.current['remaining'], 300)
-            strip.controls[-5].invoke()
-            self.assertGreaterEqual(strip.caption.winfo_width(), strip.caption.winfo_reqwidth())
+            strip.controls[-5].click()
+            self.assertGreaterEqual(strip.caption.width(), strip.caption.sizeHint().width())
+            self.assertFalse(test_context_menu.render(menu, scale).isNull())
             menu.close()
-            self.assertIsNone(strip.job)
+            self.assertFalse(strip.tick.isActive())
         self.timer.stop()
         self.timer.start(240)
         menu = self.open()
         strip = menu.timer_strip
-        self.assertEqual(strip.controls[5].cget('state'), 'disabled')
-        self.assertGreaterEqual(strip.caption.winfo_width(), strip.caption.winfo_reqwidth())
+        self.assertEqual(strip.controls[5].isEnabled(), False)
+        self.assertGreaterEqual(strip.caption.width(), strip.caption.sizeHint().width())
         menu.close()
 
 

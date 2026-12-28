@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import Mock
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPainter
 from desktop_pet.menu import draw_menu_icon
 
 
@@ -15,16 +16,11 @@ class DrawIconTests(unittest.TestCase):
         for name in names:
             for size in (12, 20, 32):
                 with self.subTest(icon=name, size=size):
-                    canvas = Mock()
-                    draw_menu_icon(canvas, 30, 50, name, size=size, color='#123456')
-                    self.assertTrue(canvas.method_calls)
-                    for call in canvas.method_calls:
-                        method, coordinates, options = call
-                        self.assertIn(method, ('create_line', 'create_oval', 'create_arc'))
-                        self.assertEqual(len(coordinates) % 2, 0)
-                        self.assertEqual(options.get('fill', options.get('outline')), '#123456')
-                        for x, y in zip(coordinates[::2], coordinates[1::2]):
-                            self.assertGreaterEqual(x, 30)
-                            self.assertLessEqual(x, 30 + size)
-                            self.assertGreaterEqual(y, 50)
-                            self.assertLessEqual(y, 50 + size)
+                    canvas = QImage(80, 100, QImage.Format_ARGB32)
+                    canvas.fill(Qt.transparent)
+                    with QPainter(canvas) as painter:
+                        draw_menu_icon(painter, 30, 50, name, size=size, color='#123456')
+                    painted = [(x, y) for x in range(80) for y in range(100) if canvas.pixelColor(x, y).alpha()]
+                    self.assertTrue(painted)
+                    self.assertTrue(all(29 <= x <= 30 + size and 49 <= y <= 50 + size for x, y in painted))
+                    self.assertTrue(any(canvas.pixelColor(x, y).name() == '#123456' for x, y in painted))

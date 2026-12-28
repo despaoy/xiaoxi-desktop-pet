@@ -10,7 +10,9 @@ from .presence import Presence
 from .research import Research
 
 
+GESTURES = {'pet_tap': '单击角色', 'pet_drop': '拖动松手', 'pet_flick': '快速甩动'}
 EVENTS = {
+    **GESTURES,
     'return': '离开后返回', 'work': '开始工作', 'leisure': '开始娱乐', 'night': '进入安静时段',
     'codex_done': 'Codex 完成', 'codex_wait': 'Codex 等待审批', 'codex_error': 'Codex 失败',
     'research_done': '训练完成', 'research_failed': '训练异常', 'research_stale': '日志停更',
@@ -19,7 +21,7 @@ EVENTS = {
 }
 CONDITIONS = {'': '不限应用', 'work': '仅工作应用', 'neutral': '仅日常应用'}
 DELAYS = (15, 30, 60, 120)
-DEFAULT = {**MotionSchedule.events, 'return': 'wave', 'work': 'think',
+DEFAULT = {**dict.fromkeys(GESTURES, ''), **MotionSchedule.events, 'return': 'wave', 'work': 'think',
                'leisure': '', 'night': '', 'codex_done': 'nod', 'codex_wait': 'wave',
                'codex_error': 'think', 'research_done': 'wave', 'research_failed': 'think',
                'research_stale': ''}

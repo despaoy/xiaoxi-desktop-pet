@@ -1,23 +1,21 @@
-"""Headless presentation checks; these do not replace real Tk/Windows rendering."""
+"""Headless presentation and Qt font metrics checks."""
 import ast
 import hashlib
 import math
 from pathlib import Path
-from types import SimpleNamespace
 import unittest
 
 try:
-    from PIL import Image, ImageFont
+    from PIL import Image
 except ImportError:
-    Image = ImageFont = None
+    Image = None
 
 from desktop_pet.action_usage import ELIGIBLE_IDS
 from desktop_pet.actions import CATEGORIES
-from desktop_pet.menu import LIGHT, QuickButton, draw_menu_icon
+from desktop_pet.menu import menu_font, draw_menu_icon
 from desktop_pet.menu_style import display_scale, layout_width, shortcut_presentation, wrap_label
 
 ROOT = Path(__file__).resolve().parents[1]
-CJK_FONT = Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')
 
 
 class PresentationTests(unittest.TestCase):
@@ -71,8 +69,7 @@ def guarded(name, *args, **kwargs):
     return original(name, *args, **kwargs)
 builtins.__import__ = guarded
 from desktop_pet.navigation import Navigation
-from desktop_pet.menu import Image
-assert Image is None
+from desktop_pet.menu import ContextMenu
 '''
         result = subprocess.run([sys.executable, '-c', script], cwd=ROOT,
                                 text=True, capture_output=True)
@@ -120,80 +117,32 @@ assert Image is None
             self.assertNotIn('…', ''.join(lines))
 
 
-class CanvasRecorder:
-    def __init__(self):
-        self.shapes = []
-        self.texts = []
-
-    def _shape(self, kind, *coords, **kwargs):
-        self.shapes.append((kind, coords, kwargs))
-
-    def create_line(self, *coords, **kwargs):
-        self._shape('line', *coords, **kwargs)
-
-    def create_oval(self, *coords, **kwargs):
-        self._shape('oval', *coords, **kwargs)
-
-    def create_arc(self, *coords, **kwargs):
-        self._shape('arc', *coords, **kwargs)
-
-    def create_rectangle(self, *coords, **kwargs):
-        self._shape('rectangle', *coords, **kwargs)
-
-    def create_text(self, *coords, **kwargs):
-        self.texts.append((coords, kwargs))
-
-    def delete(self, *_args):
-        self.shapes.clear()
-        self.texts.clear()
-
-
 class IconTests(unittest.TestCase):
-    def test_line_icons_stay_inside_declared_box_without_font_glyphs(self):
-        for icon in ('folder', 'speaker', 'eye', 'eye_off', 'power', 'moon', 'home', 'heart', 'clock', 'bell', 'chart', 'settings', 'check', 'sparkle'):
-            with self.subTest(icon=icon):
-                canvas = CanvasRecorder()
-                draw_menu_icon(canvas, 10, 20, icon, 24, '#8866aa')
-                self.assertTrue(canvas.shapes)
-                self.assertEqual(canvas.texts, [])
-                for _, coordinates, _ in canvas.shapes:
-                    for index, value in enumerate(coordinates):
-                        low = 10 if index % 2 == 0 else 20
-                        self.assertGreaterEqual(value, low)
-                        self.assertLessEqual(value, low + 24)
+    def test_line_icons_are_vector_based_without_font_glyphs(self):
+        import inspect
+        source = inspect.getsource(draw_menu_icon)
+        self.assertIn("drawPath", source)
+        self.assertNotIn("drawText", source)
 
 
-@unittest.skipUnless(ImageFont is not None and CJK_FONT.exists(), 'Optional Linux CJK font unavailable; not a Tk rendering test')
 class ActualCjkMetricsTests(unittest.TestCase):
-    def test_reported_labels_fit_and_canvas_draws_complete_names_at_common_dpi(self):
+    def test_reported_labels_fit_at_common_dpi(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtGui import QFontMetrics
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
         labels = ('继续专注', '轻轻放松', '看看周围')
         categories = tuple(title for title, _ in CATEGORIES.values())
         for scale in (1, 1.25, 1.5, 2):
-            font = ImageFont.truetype(str(CJK_FONT), round(12 * scale), index=2)
-            measure = font.getlength
+            measure = QFontMetrics(menu_font(round(12 * scale))).horizontalAdvance
             width = layout_width(measure, labels, categories, scale, 3840)
             cell_width = (width - round(34 * scale)) // 3
             budget = cell_width - round(28 * scale)
             for label in labels:
                 with self.subTest(scale=scale, label=label):
                     self.assertLessEqual(measure(label), budget)
-                    lines = wrap_label(label, measure, budget)
-                    self.assertEqual(lines, [label])
-                    canvas = CanvasRecorder()
-                    canvas.palette = LIGHT
-                    canvas.scale = scale
-                    canvas.font = SimpleNamespace(measure=measure)
-                    canvas.hover = False
-                    canvas.lines = lines
-                    canvas.icon_name = 'clock'
-                    canvas.winfo_width = lambda w=cell_width: w
-                    canvas.winfo_height = lambda s=scale: round(34 * s)
-                    QuickButton._draw(canvas)
-                    self.assertEqual(len(canvas.texts), 1)
-                    (x, _), options = canvas.texts[0]
-                    self.assertEqual(options['text'], label)
-                    self.assertGreaterEqual(x, 0)
-                    self.assertLessEqual(x + measure(label), cell_width)
+                    self.assertEqual(wrap_label(label, measure, budget), [label])
 
 
 class PortraitAssetTests(unittest.TestCase):

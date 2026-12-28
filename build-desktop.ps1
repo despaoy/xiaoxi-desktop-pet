@@ -12,7 +12,10 @@ if (-not $Python) {
 if (-not $Python) { throw '找不到 Python；请使用 -Python 指定构建用解释器。' }
 $tools = Join-Path $root '.build-tools'
 foreach ($required in @('.build-tools\PyInstaller', '.runtime-live2d\PySide6', '.runtime\PIL',
-                         'assets\character\idle.html', 'assets\character\idle-clean.webp')) {
+                         '.runtime-live2d\PySide6\plugins\platforms\qwindows.dll',
+                         '.runtime-live2d\PySide6\plugins\imageformats\qwebp.dll',
+                         '.runtime-live2d\PySide6\plugins\imageformats\qsvg.dll',
+                         'assets\character\idle-clean.webp')) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $required))) {
         throw "缺少构建资源：$required。请参阅 RESOURCES.md。"
     }
@@ -49,9 +52,15 @@ try {
     $newExe = Join-Path $package 'XiaoXi.exe'
     if (-not (Test-Path -LiteralPath $newExe)) { throw '构建没有生成 XiaoXi.exe。' }
     $report = Join-Path $root 'build\runtime-check.json'
+    # Never accept a stale report or an executable that silently ignores preflight.
+    [IO.File]::WriteAllText($report, '')
     $check = Start-Process -FilePath $newExe -ArgumentList @('--check-runtime', ('"' + $report + '"')) -WindowStyle Hidden -PassThru
     if (-not $check.WaitForExit(20000)) { throw '新包运行库检查超时，当前应用保持可用。' }
     if ($check.ExitCode -ne 0) { throw ('新包运行库检查失败，请查看：' + $report) }
+    $verified = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($verified.ok -ne $true -or $verified.platform -ne 'windows' -or -not $verified.animations.idle.frames) {
+        throw "Native runtime verification failed: $report"
+    }
     Start-Process -FilePath $newExe -ArgumentList '--quit' -WindowStyle Hidden -Wait
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     $oldExe = Join-Path $target 'XiaoXi.exe'

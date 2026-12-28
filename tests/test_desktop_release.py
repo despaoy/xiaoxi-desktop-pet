@@ -1,14 +1,10 @@
-"""User-data isolation, smooth edges and actual native menu layout."""
+"""Runtime preflight, multi-monitor placement, updates and user-data isolation."""
 from pathlib import Path
-from types import SimpleNamespace
 import tempfile
-import tkinter as tk
 import unittest
 
 from desktop_pet.paths import migrate_legacy_data
 from desktop_pet.storage import Store
-from desktop_pet.graphics import rounded_bitmap, Image
-from desktop_pet.menu import Card, LIGHT
 
 
 class RuntimeChecks(unittest.TestCase):
@@ -106,39 +102,3 @@ class DataMigrationTests(unittest.TestCase):
             store = Store(new_path)
             self.assertEqual(store.get('sentinel'), 'new')
             store.close()
-
-
-class EdgeTests(unittest.TestCase):
-    @unittest.skipIf(Image is None, 'Pillow needed for antialiasing')
-    def test_round_edges_have_partial_alpha_and_solid_centres(self):
-        image = rounded_bitmap(180, 48, 12, '#4F7668')
-        alpha = image.getchannel('A')
-        self.assertEqual(alpha.getpixel((90, 24)), 255)
-        self.assertEqual(alpha.getpixel((0, 0)), 0)
-        self.assertGreater(len({value for value in alpha.tobytes() if 0 < value < 255}), 8)
-
-
-class NativeWindowTests(unittest.TestCase):
-    def test_popup_sizes_body_and_keeps_it_inside_the_work_area(self):
-        try:
-            root = tk.Tk()
-        except tk.TclError as error:
-            self.skipTest(str(error))
-        root.withdraw()
-        self.addCleanup(root.destroy)
-        for width, inset in ((260, 10), (390, 15), (520, 20)):
-            with self.subTest(width=width):
-                card = Card(SimpleNamespace(root=root), width, inset=inset, radius=12, palette=LIGHT)
-                try:
-                    tk.Label(card.body, text='清晰圆角与可缩放内容').pack()
-                    card.placement_area = (30, 50, 630, 380)
-                    height = card.finish(620, 370, focus=False)
-                    root.update()
-                    self.assertTrue(card.overrideredirect())
-                    self.assertEqual(card.body.winfo_width(), width - 2 * inset)
-                    self.assertEqual(card.body.winfo_height(), height - 2 * inset)
-                    self.assertEqual(card.body.winfo_x(), inset)
-                    self.assertLessEqual(card.winfo_rootx() + width, 630)
-                    self.assertLessEqual(card.winfo_rooty() + height, 380)
-                finally:
-                    card.destroy()

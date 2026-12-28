@@ -40,7 +40,7 @@ def inspect_webp(path):
                 raise ValueError(f'第 {i+1} 帧缺少透明背景或可见角色。')
             delay = clip.info.get('duration', 0)
             if delay < 11:
-                raise ValueError('帧间隔过短，浏览器可能无法按原速播放。')
+                raise ValueError('帧间隔过短，每帧时长至少为 11 毫秒。')
             duration += delay
         if not 200 <= duration <= 15000:
             raise ValueError('动作时长须在 0.2～15 秒之间。')

@@ -32,19 +32,16 @@ datas = [
     *((str(file), file.parent.relative_to(root).as_posix())
       for file in sorted((root / 'plugins').rglob('*'))
       if file.is_file() and '__pycache__' not in file.parts and file.suffix.lower() not in ('.pyc', '.pyo')),
-    (str(root / 'assets/character/idle.html'), 'assets/character'),
+    (str(root / 'THIRD_PARTY_NOTICES.md'), '.'),
     (str(root / 'assets/character/idle-clean.webp'), 'assets/character'),
 
 ]
 hiddenimports = [
     # Plugins are shipped as source data; their imports are invisible to Analysis.
-    'tkinter.filedialog', 'PIL.ImageTk', 'desktop_pet.qt_hub.window',
-    'desktop_pet.qt_hub', 'desktop_pet.qt_hub_host', 'desktop_pet.hub_backend',
-    'uuid',
-    'pystray', 'pystray._win32',
-    'PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets',
-    'PySide6.QtNetwork', 'PySide6.QtWebChannel',
-    'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets',
+    'desktop_pet.storage', 'desktop_pet.actions', 'desktop_pet.action_usage', 'desktop_pet.plugin_api',
+    'uuid', 'desktop_pet.apps', 'desktop_pet.usage_views', 'desktop_pet.ui',
+    'desktop_pet.shortcut_links', 'desktop_pet.reminders', 'desktop_pet.platform_win',
+    'desktop_pet.qt_hub.window', 'PySide6.QtSvg',
 ]
 
 a = Analysis(
@@ -57,7 +54,9 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        'cv2', 'numpy', 'matplotlib',
+        'cv2', 'numpy', 'matplotlib', 'tkinter', '_tkinter', 'PIL.ImageTk', 'pystray',
+        'PySide6.QtWebChannel', 'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets',
+        'PySide6.QtWebEngineQuick',
         'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtQuickWidgets',
         'PySide6.QtQuick3D', 'PySide6.QtQuickControls2',
         'PySide6.QtPositioning', 'PySide6.QtOpenGL', 'PySide6.QtOpenGLWidgets',

@@ -5,10 +5,11 @@ from dataclasses import dataclass
 import os
 import subprocess
 import sys
-import threading
 import time
 import webbrowser
 from pathlib import Path
+
+from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QTimer
 
 IS_WINDOWS = os.name == 'nt'
 STARTUP_NAME = 'XiaoXi'
@@ -193,8 +194,7 @@ def startup_command(background=False):
             windowed = python.with_name('pythonw.exe')
             if windowed.exists():
                 python = windowed
-        parts = [str(python), str(Path(__file__).resolve().parent.parent / 'run.py'),
-                 '--webp-no-sandbox']
+        parts = [str(python), str(Path(__file__).resolve().parent.parent / 'run.py')]
     if background:
         parts.append('--background')
     return subprocess.list2cmdline(parts)
@@ -282,69 +282,60 @@ def open_target(target):
         subprocess.Popen(['xdg-open', str(path)])
 
 
-class Hotkey:
+class Hotkey(QAbstractNativeEventFilter):
     """Registered hotkey only; no keyboard hook or input capture."""
     ID = 0xB041
     # MOD_NOREPEAT | MOD_CONTROL | MOD_ALT (0x0004 would register Shift).
     MODIFIERS = 0x4000 | 0x0002 | 0x0001
 
     def __init__(self, favorite_hotkeys=False):
-        import queue
-        self.favorite_queue = queue.SimpleQueue()
+        super().__init__()
         self.favorite_hotkeys = favorite_hotkeys
         self.favorite_registered = []
         self.registered = False
-        self.pending = threading.Event()
-        self.stop = threading.Event()
-        self.ready = threading.Event()
-        if IS_WINDOWS:
-            self.thread = threading.Thread(target=self._listen, daemon=True)
-            self.thread.start()
-            self.ready.wait(timeout=2)
-
-    def _listen(self):
-        # Own thread queue prevents Tk's message loop consuming WM_HOTKEY.
+        self._callback = None
+        if not IS_WINDOWS:
+            return
         self.registered = bool(user32.RegisterHotKey(None, self.ID, self.MODIFIERS, 0x50))
-        if self.favorite_hotkeys:
+        if favorite_hotkeys:
             for slot in range(4):
                 if user32.RegisterHotKey(None, self.ID + slot + 1, self.MODIFIERS, 0x31 + slot):
                     self.favorite_registered.append(slot)
-        self.ready.set()
-        if not self.registered and not self.favorite_registered:
+
+    def start(self, callback):
+        """Attach on the registering GUI thread. None opens home, 0–3 select favorites."""
+        if not (self.registered or self.favorite_registered):
             return
-        msg = wintypes.MSG()
-        try:
-            while not self.stop.wait(0.05):
-                while user32.PeekMessageW(ctypes.byref(msg), None, 0x0312, 0x0312, 1):
-                    if msg.wParam == self.ID:
-                        self.pending.set()
-                    elif self.ID < msg.wParam <= self.ID+4:
-                        self.favorite_queue.put(msg.wParam-self.ID-1)
-        finally:
-            if self.registered:
-                user32.UnregisterHotKey(None, self.ID)
-            for slot in self.favorite_registered:
-                user32.UnregisterHotKey(None, self.ID+slot+1)
+        if self._callback is None:
+            QCoreApplication.instance().installNativeEventFilter(self)
+        self._callback = callback
 
-    def poll_favorite(self):
-        import queue
-        try:
-            return self.favorite_queue.get_nowait()
-        except queue.Empty:
-            return None
-
-    def poll(self):
-        if not self.registered:
+    def nativeEventFilter(self, event_type, message):
+        # RegisterHotKey(NULL, ...) posts a thread message, not a widget event.
+        if event_type not in (b'windows_generic_MSG', b'windows_dispatcher_MSG') or self._callback is None:
             return False
-        if not self.pending.is_set():
+        msg = wintypes.MSG.from_address(int(message))
+        if msg.hWnd or msg.message != 0x0312:  # WM_HOTKEY
             return False
-        self.pending.clear()
+        slot = msg.wParam - self.ID - 1
+        if slot == -1 and self.registered:
+            slot = None
+        elif slot not in self.favorite_registered:
+            return False
+        # Defer UI operations until Qt has finished dispatching this message.
+        QTimer.singleShot(0, lambda: self._callback and self._callback(slot))
         return True
 
     def close(self):
-        self.stop.set()
-        if hasattr(self, 'thread'):
-            self.thread.join(timeout=1)
+        if self._callback is not None:
+            self._callback = None
+            QCoreApplication.instance().removeNativeEventFilter(self)
+        if self.registered:
+            user32.UnregisterHotKey(None, self.ID)
+            self.registered = False
+        for slot in self.favorite_registered:
+            user32.UnregisterHotKey(None, self.ID + slot + 1)
+        self.favorite_registered.clear()
 
 
 def acquire_instance():

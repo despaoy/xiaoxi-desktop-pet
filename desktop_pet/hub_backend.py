@@ -1,4 +1,4 @@
-"""Allowlisted Qt-hub adapter. All persistence and actions run on the Tk thread.
+"""Allowlisted Qt-hub adapter. All persistence and actions run on the main Qt thread.
 
 The Qt process only receives plain snapshots. It cannot access arbitrary store
 keys, import plugins, execute Python, or create its own timer/database state.
@@ -220,7 +220,7 @@ class HubBackend:
             return platform_win.open_target(app.resource('plugins'))
         if command == 'app.exit':
             # Deferred so the transport can acknowledge before it is closed.
-            app.root.after(100, app.close)
+            app.scheduler.call_later(100, app.close)
             return '正在退出'
         if command == 'window.editing':
             app.qt_hub_editing = self.boolean(p.get('editing'))
@@ -475,6 +475,9 @@ class HubBackend:
                 app.renderer.state(dragMode=mode)
         elif command == 'settings.visible':
             app.set_pet_hidden(not self.boolean(p.get('visible')))
+        elif command == 'settings.recall':
+            app.recall_pet()
+            return '已将小汐移到当前屏幕右下角。'
         elif command == 'settings.scale':
             if not app.renderer_mode:
                 raise ValueError('此大小设置仅适用于 WebP 角色')

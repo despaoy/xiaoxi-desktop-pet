@@ -147,7 +147,10 @@ class CustomPanel(QWidget):
         self.filter.addItems(['全部动作', '内置动作', '自定义动作', '已关联规则', '未关联规则'])
         self.add = button('导入 WebP', 'folder', True)
         layout.addWidget(row(self.filter, self.add))
-        layout.addWidget(label('悬停预览 · 导入透明动图，推荐 416 × 556，0.2～15 秒，≤ 32 MiB', 'muted'))
+        hint = label('AI 视频请先转为透明 WebP · 推荐 416 × 556，0.2～15 秒，≤ 32 MiB。'
+                     '导入后在「触发规则」绑定单击、拖动松手或快速甩动。', 'muted')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.status = label('', 'muted')
         layout.addWidget(self.status)
         self.grid = QGridLayout()

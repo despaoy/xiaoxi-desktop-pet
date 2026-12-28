@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 from desktop_pet.navigation import Navigation
 
 
-@patch('desktop_pet.navigation.messagebox.showerror')
+@patch('desktop_pet.navigation.QMessageBox.critical')
 @patch('desktop_pet.qt_hub_host.QtHubHost')
 class HubErrorTests(unittest.TestCase):
     def setUp(self):
@@ -27,7 +27,7 @@ class HubErrorTests(unittest.TestCase):
         factory.side_effect = RuntimeError('Qt unavailable')
         self.assertFalse(self.app.open_productivity_editor('todo'))
         error.assert_called_once()
-        self.assertIn('Qt unavailable', error.call_args.args[1])
+        self.assertIn('Qt unavailable', error.call_args.args[2])
 
     def test_open_editor_sends_one_request(self, factory, error):
         self.assertTrue(self.app.open_productivity_editor('reminder'))
@@ -41,17 +41,9 @@ class RendererErrorTests(unittest.TestCase):
         app = App.__new__(App)
         app.renderer = host = Mock()
         app.show_renderer_failure = Mock()
-        host.events.return_value = [{'event': 'error', 'stage': 'decode', 'message': 'wave.webp'}]
-        app.poll_renderer()
+        app.on_renderer_event({'event': 'error', 'stage': 'decode', 'message': 'wave.webp'})
         self.assertIsNone(app.renderer)
         host.close.assert_called_once()
         self.assertEqual(app.renderer_stage, '失败')
         self.assertFalse(hasattr(app, 'pet'))
         app.show_renderer_failure.assert_called_once_with('decode', 'wave.webp', 'wave.webp')
-
-    def test_broken_pipe_is_reported(self):
-        from desktop_pet.webp_host import WebPHost
-        host = WebPHost.__new__(WebPHost)
-        host.connection = Mock()
-        host.connection.poll.side_effect = EOFError()
-        self.assertEqual(host.events()[0]['event'], 'error')

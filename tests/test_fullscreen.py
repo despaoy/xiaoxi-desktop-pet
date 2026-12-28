@@ -56,7 +56,7 @@ class FullscreenPolicyTests(unittest.TestCase):
         app.close_context_popup = Mock()
         app.leave = Mock()
         app.show_hub = Mock()
-        app.root = Mock()
+        app.scheduler = Mock()
         app.pet_hidden = app.pet_occluded = False
         app._fullscreen_candidate = app._fullscreen_ignored = None
         app._fullscreen_since = 0
@@ -102,4 +102,4 @@ class FullscreenPolicyTests(unittest.TestCase):
             app.poll_fullscreen()
             detect.assert_not_called()
         self.assertFalse(app.pet_occluded)
-        app.root.after_idle.assert_called_once_with(app.next_bubble)
+        app.scheduler.call_later.assert_called_once_with(0, app.next_bubble)

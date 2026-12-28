@@ -1,5 +1,6 @@
 import os
-import tkinter as tk
+import subprocess
+import sys
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
@@ -45,22 +46,27 @@ class UsageViewsTests(unittest.TestCase):
 
     @unittest.skipUnless(platform_win.IS_WINDOWS, 'Windows main-window enumeration')
     def test_minimizing_a_real_main_window_removes_it_from_screen_apps(self):
-        try:
-            root = tk.Tk()
-        except tk.TclError as error:
-            self.skipTest(str(error))
-        # Other Qt windows may share the test process. Only track this Tk window.
-        title = 'Usage visibility regression'
-        root.title(title)
-        def visible():
-            return any(info.pid == os.getpid() and info.title == title
-                       for info in platform_win.visible_app_infos())
-        root.geometry('320x240+20+20')
-        try:
-            root.update()
-            self.assertTrue(visible())
-            root.iconify()
-            root.update()
-            self.assertFalse(visible())
-        finally:
-            root.destroy()
+        # The suite may already use an offscreen QApplication. Exercise a real
+        # Windows HWND in a separate Qt process without changing its platform.
+        probe = """
+import os
+from PySide6.QtWidgets import QApplication, QWidget
+from desktop_pet.platform_win import visible_app_infos
+
+qt = QApplication([])
+window = QWidget()
+window.setWindowTitle('Usage visibility regression')
+window.setGeometry(20, 20, 320, 240)
+for show in (window.show, window.showMinimized):
+    show()
+    qt.processEvents()
+    print(any(info.pid == os.getpid() and info.title == window.windowTitle()
+              for info in visible_app_infos()))
+window.close()
+"""
+        result = subprocess.run([sys.executable, '-c', probe],
+                                env=dict(os.environ, QT_QPA_PLATFORM='windows',
+                                         PYTHONPATH=os.pathsep.join(sys.path)),
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['True', 'False'])

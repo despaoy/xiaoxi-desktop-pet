@@ -9,20 +9,23 @@ $env:PYTHONPATH = "$PWD;$PWD/.runtime-live2d;$PWD/.runtime"
 .\.venv\Scripts\python.exe tools/test_headless.py
 ```
 
-Qt 使用离屏渲染，必须创建原生 Tk 窗口的测试会明确标记为跳过。此入口不会验证真实桌面的窗口焦点、任务栏、菜单定位或 DPI。
+离屏套件不验证真实桌面的焦点、任务栏、菜单定位或 DPI。检查测试输出中跳过的项目。替换动作后可单独运行 `.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_native_frames.py -v`，核对透明通道、画布、总时长和收尾帧边界。
 
-## 1. 交互式验证（会弹出多个测试窗口）
+## 1. Windows 桌面验收
 
-仅在独立测试桌面或明确安排的测试时段运行下面的完整套件。
-
-在上面的 PowerShell 会话中运行以下命令。
+关闭其他小汐实例，避免单实例唤起已有窗口。仅在交互式桌面运行下列命令，测试可能弹出多个窗口。最后一条命令需要已构建的发布包，使用独立的临时数据目录。
 
 ```powershell
+$env:QT_QPA_PLATFORM = 'windows'
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-node --test tests/js/webp-player.test.js
+$testData = Join-Path $env:TEMP ("XiaoXi-test-" + [guid]::NewGuid())
+.\dist\XiaoXi\XiaoXi.exe --data-dir $testData
 ```
 
-测试覆盖存储、插件、计时、导航、对话、动作调度、WebP 播放和发布保护。发布前仍需在 Windows 桌面验证菜单、焦点、DPI 和窗口交互。
+1. 冷启动后只显示角色。观察至少两次完整待机循环，在浅色和深色背景检查发梢、尾尖、脚下的透明边缘。依次播放点头、招手、思考，再连续打断播放，确认最后一个请求生效并回到待机。
+2. 检查单击、双击、中键、右键开关、键盘导航、拖动、甩动、贴边缩放和透明区穿透。在不同 DPI 的显示器间拖动，检查菜单和气泡位置。
+3. 验证托盘隐藏与召回、全屏避让、小屋打开和关闭、提醒与免打扰。隐藏角色不应打开小屋。检查计时在隐藏、睡眠唤醒和重启后的一致性。退出后检查进程是否清理。
+4. 在相同设备、缩放、角色大小和功能开关下比较旧版和新版。分别记录首次打开小屋前的待机、连续动作、隐藏、小屋可见与小屋关闭后的占用。每种状态预热后连续采样，记录采样时长、进程数、CPU 均值、专用工作集均值和峰值，按整个进程树汇总。分别列出各状态，保留实测值与异常日志。
 
 ## 2. 发布数据边界
 
@@ -37,8 +40,8 @@ node --test tests/js/webp-player.test.js
 
 分发前可再次运行：
 
-```sh
-python tools/release_safety.py dist/XiaoXi --require-output
+```powershell
+.\.venv\Scripts\python.exe tools/release_safety.py dist/XiaoXi --require-output
 ```
 
 这是对已知本地数据路径、数据库痕迹和链接的防误打包检查，不是任意隐私内容扫描器。不要把私人文件改名放进资源或插件目录。冻结版默认将数据写到 `%LOCALAPPDATA%/XiaoXi/data`。独立测试请通过 `--data-dir` 指定发布目录之外的临时路径。

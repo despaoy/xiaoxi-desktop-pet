@@ -320,6 +320,29 @@ class HubIntegrationTests(unittest.TestCase):
             self.assertEqual(w.brand.isVisible(), width >= 830)
             self.assertTrue(w.nav_buttons['workbench'].isChecked())
 
+    def test_scale_presets_pending_refresh_and_recall(self):
+        page = self.window.page_widgets['settings']
+        self.assertTrue(page.scale_presets[80].isChecked())
+        QTest.keyClick(page.scale, Qt.Key.Key_Right)
+        page.scale_presets[60].click()
+        self.assertFalse(page.scale_commit.isActive())
+        self.window.apply_snapshot(self.backend.snapshot())
+        self.assertFalse(page.scale.isEnabled())
+        self.assertFalse(page.scale_presets[100].isEnabled())
+        self.assertEqual(page.scale_value.text(), '60%')
+        self.flush()
+        self.assertEqual(self.app.renderer_scale, .6)
+        self.assertTrue(page.scale.isEnabled())
+        self.assertTrue(page.scale_presets[60].isChecked())
+        self.app.recall_pet = lambda: setattr(self.app, 'pet_hidden', False)
+        self.app.pet_hidden = True
+        self.window.apply_snapshot(self.backend.snapshot())
+        page.recall.click()
+        self.assertFalse(page.recall.isEnabled())
+        self.flush()
+        self.assertTrue(page.visible.isChecked())
+        self.assertTrue(page.recall.isEnabled())
+
     def test_slider_keyboard_commits_to_real_backend(self):
         page=self.window.page_widgets['settings'];slider=page.scale
         self.assertTrue(slider.isEnabled());self.assertEqual(slider.value(),80)

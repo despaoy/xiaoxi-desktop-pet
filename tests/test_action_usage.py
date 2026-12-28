@@ -5,14 +5,14 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from desktop_pet.actions import Action, ActionRegistry
-from desktop_pet.action_usage import (
+from desktop_pet.core.actions import Action, ActionRegistry
+from desktop_pet.core.action_usage import (
     DEFAULT_IDS, ELIGIBLE_IDS, HALF_LIFE_SECONDS, KEY,
     record_usage, recommended_actions,
 )
 from desktop_pet.hub_backend import HubBackend
 from desktop_pet.navigation import Navigation
-from desktop_pet.storage import Store
+from desktop_pet.core.storage import Store
 
 
 class ActionUsageTests(unittest.TestCase):
@@ -191,7 +191,7 @@ class ActionUsageTests(unittest.TestCase):
         # The registry callback must not use the UI safe() wrapper, which swallows
         # exceptions. Direct settings-page buttons retain that wrapper.
         import importlib.util
-        from desktop_pet.plugin_api import PluginContext
+        from desktop_pet.core.plugin_api import PluginContext
         path = Path(__file__).resolve().parents[1] / 'plugins/shortcuts/plugin.py'
         spec = importlib.util.spec_from_file_location('shortcuts_usage_test', path)
         module = importlib.util.module_from_spec(spec)

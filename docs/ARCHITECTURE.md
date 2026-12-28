@@ -1,13 +1,25 @@
 # 小汐运行架构
 
-主进程负责插件、SQLite、右键菜单与通知。功能小屋由独立 Qt 进程承载，角色由独立 WebP 播放器渲染。小屋或角色启动失败会显示错误并记录日志，用户可主动重试。
+## 进程与画面
 
-## 已落地的服务
+主进程使用一个 Qt 事件循环，管理透明角色窗口、托盘、菜单、气泡和对话框。桌面角色在进程内播放，隐藏角色时计时和提醒继续运行。首次打开小屋才启动独立 Qt 进程。小屋只通过[消息协议](QT_HUB_PROTOCOL.md)获取业务快照并提交操作。业务数据库和插件归主进程管理。
 
-- `desktop_pet/services/state.py`：`AppState` 管理已持久化的专注模式与免打扰状态，不引用 Tk 或 Qt。`App.focused` 保留为 v1 插件兼容属性，生产宿主读写都转到此服务；不再维护另一份易失的专注状态。
-- `desktop_pet/services/timer.py`：`TimerService` 负责开始、暂停、继续、本轮调时、停止、到期和完成事件，使用可注入时钟，可无图形环境测试。`plugins/productivity/plugin.py` 保留旧方法、菜单注册、文字命令与 UI，只把计时状态转换委托给服务。
-- `desktop_pet/services/notifications.py`：`NotificationService` 负责历史记录、FIFO 待显示队列和免打扰判断；正式气泡窗口仍由 `App` 创建。角色台词、动作仍在 `App.notify` 装饰后交给服务，不冒充已经完全拆出的通知系统。
-- `Store.write_batch`：在一个 SQLite 事务中写入相关设置和事件；序列化错误或 SQL 错误不会留下半次状态转换，不改变现有数据库 schema。
+- `desktop_pet/webp_host.py` 将角色窗口接入应用，负责窗口位置、显示状态和鼠标交互。
+- `desktop_pet/native_frames.py` 的 `AnimationView` 在工作线程中用 `QImageReader` 顺序解码 WebP，主线程绘制透明画面。每个视图只保留一个待显示帧。落后时可跳过过期画面的显示，仍按顺序解码依赖帧。
+- 点头、招手和思考被打断时，按 `RETURNS` 缩短余下片段，保留收尾。连续点播只记最后一次请求。暂停会清空待播动作，恢复时从待机开始。解码失败向应用报告错误。退出时停止解码线程。
+
+## 核心与服务
+
+`desktop_pet/core/` 集中维护以下接口。原有的 `desktop_pet.storage`、`actions`、`action_usage` 和 `plugin_api` 模块保留兼容导入。
+
+| 接口 | 责任与约束 |
+| --- | --- |
+| `Scheduler` | 在 Qt 主线程使用 `call_later` 和 `every` 安排一次性或周期回调。间隔以毫秒计，周期必须为正。`cancel` 取消单项，`close` 统一停止。长任务交给工作线程。 |
+| `EventBus` | 事件在发布线程同步分发。插件通过 `ctx.emit` 发布 `character` 事件。操作成功后发布 `action.invoked`，观察者失败只记录异常，不重复执行操作。 |
+| `ActionRegistry`、`PluginManager` | 统一操作 ID、可用性与插件生命周期。菜单、快捷键和小屋共用注册表。 |
+| `Store` | 主进程通过 SQLite 持久化设置与事件。`write_batch` 在一个事务内写入，序列化或 SQL 失败时不会留下半次转换。 |
+
+`desktop_pet/services/` 保存具体业务规则。`AppState` 记录专注和免打扰状态，`App.focused` 保留为 v1 插件兼容属性。`TimerService` 使用可注入时钟处理计时转换。`NotificationService` 管理历史、待显示队列和免打扰判断。角色台词与动作由应用协调，气泡窗口由 `desktop_pet/popups.py` 展示。
 
 ## 计时持久化与延迟操作
 
@@ -17,7 +29,7 @@
 
 专注、休息和两组快捷时长存于 `plugin.productivity.timer_options`。本轮 ±5 分钟同时调整计划时长和到期时间（暂停时为剩余秒数），保留已用时间和下一轮默认值。完成通知按用户设置显示时长，并捕获完成版本。点击时服务检查当前是否已有计时、版本是否仍匹配。即使新计时已经停止，旧通知也不能再开启过期流程；重复点击不会覆盖当前计时。正常的菜单开始方法仍保留原有签名兼容性。
 
-数据库完成提交与气泡显示不是跨进程事务：若提交之后、显示之前进程退出，完成事件仍正确保存，但本阶段不保证补发那条气泡。这是有意保留的可靠投递边界，不是完整的持久化通知 outbox。
+提交完成事件和显示气泡是两个步骤。若应用在提交后、显示前退出，事件保留，重启后不保证补发气泡。
 
 ## 通知规则
 
@@ -27,12 +39,10 @@
 
 ## 工作台与插件
 
-`Workbench` 协调陪伴状态、动作库与触发规则、Codex 状态、科研监控和本地报告。主进程在每秒回调中收集后台任务结果，通过 [Qt 协议](QT_HUB_PROTOCOL.md) 提供界面快照。Qt 负责展示与发送操作，桌面角色通过独立渲染进程播放。
+`Workbench` 协调陪伴状态、动作库与触发规则、Codex 状态、科研监控和本地报告。主进程在每秒回调中收集后台任务结果，通过 [Qt 协议](QT_HUB_PROTOCOL.md) 提供界面快照。小屋提交的操作由主进程校验后执行。
 
 插件通过 [PluginContext](PLUGIN_API.md) 注册操作。插件代码与主进程具有相同的本机访问权限，只加载可信代码。
 
 ## 回归
 
-`python -m unittest discover -s tests -p test_services.py -v`
-
-覆盖开始/重复开始、暂停跨睡眠、重启到期、旧格式、旧通知版本、重复通知按钮、原子事务失败回滚、通知写入失败、免打扰切换和通知历史边界。`test_core.py` 与 `test_webp_behavior.py` 同时验证旧插件命令及角色联动接口。无图形回归不能替代 Windows 原生窗口、DPI、透明合成和真实睡眠/唤醒验收。
+按[测试与发布](TESTING_AND_RELEASE.md)运行回归。`test_scheduler.py` 与 `test_core_events.py` 覆盖调度和事件，`test_services.py` 覆盖计时、通知与事务，`test_core.py` 和 `test_webp_behavior.py` 检查插件命令及角色联动，`test_native_frames.py` 检查动画解码、帧延时和播放生命周期。透明合成、DPI 和真实睡眠唤醒需要在 Windows 桌面单独验收。
