@@ -188,14 +188,21 @@ def _objects(data):
     return ()
 
 
-def _rows(text, kind, pattern, header):
-    first = header or text.partition('\n')[0].strip()
-    if kind == 'auto' and not first.startswith(('{', '[')) and not re.search('[:=]', first):
+def table_format(first):
+    """Detect the schema at the file boundary, never from an arbitrary tail row."""
+    first = first.strip()
+    if not first.startswith(('{', '[')) and not re.search('[:=]', first):
         for delim, name in [(',', 'csv'), ('\t', 'tsv'), (';', 'csv')]:
             if delim in first and any(n.strip(' "\'').lower() in _ALIASES['epoch'] + _ALIASES['step']
                                       for n in first.split(delim)):
-                kind = name
-                break
+                return name
+    return None
+
+
+def _rows(text, kind, pattern, header):
+    first = header or text.partition('\n')[0].strip()
+    if kind == 'auto':
+        kind = table_format(first) or kind
     if kind in ('csv', 'tsv'):
         delim = '\t' if kind == 'tsv' else (';' if first.count(';') > first.count(',') else ',')
         yield from _table(text, header, delim)

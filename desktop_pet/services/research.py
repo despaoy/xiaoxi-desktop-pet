@@ -1,13 +1,7 @@
 """Training watchers. Workers return immutable samples; only summaries cross the hub pipe."""
 import csv
-from .training_analysis import analyze
-from .training_reports import TrainingReports
+from datetime import datetime
 import logging
-from . import log_source
-from .log_parser import parser_names
-from .training_goals import evaluate, validate_config
-from .training_records import bounded, decode
-import math
 import os
 from pathlib import Path
 import queue
@@ -15,7 +9,13 @@ import re
 import subprocess
 import threading
 import time
-from datetime import datetime
+
+from . import log_source
+from .log_parser import parser_names
+from .training_analysis import analyze
+from .training_goals import evaluate, validate_config
+from .training_records import bounded, decode
+from .training_reports import TrainingReports
 
 
 def read_gpu():
@@ -48,10 +48,6 @@ def gpu_data(output):
     return {'error': '未获取到显卡数据。'}
 
 
-_METRIC = re.compile(
-    r'''(?ix)\b(global_step|step|iter(?:ation)?|epoch|train_loss|loss|accuracy|acc)\b["']?[ \t]{0,12}
-        [:=]?[ \t]{0,12}[\["']?[ \t]{0,12}([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)
-        (?:\s*/\s*(\d+))?''')
 _TERMINAL = re.compile(
     r'(?i)(?P<failed>\b(?:training|train|training job)\s+(?:failed|aborted)\b|'
     r'\b(?:RuntimeError|OutOfMemoryError):|CUDA out of memory|训练失败|训练异常终止)'
@@ -59,61 +55,8 @@ _TERMINAL = re.compile(
     r'训练(?:已)?(?:完成|结束|成功))')
 
 
-def read_progress(path, previous):
-    result = log_source.sample(path)
-    if 'error' in result:
-        return result
-    return progress(result['data'], previous, result['inode'], result['size'], result['mtime'])
-
-
-def progress(data, previous, inode, size, mtime):
-    if b'\0' in data:
-        return {'error': '请选择 UTF-8 文本日志。'}
-    same = inode == previous.get('inode') and size >= previous.get('size', 0)
-    if same and size == previous.get('size') and mtime == previous.get('mtime'):
-        return previous
-    text = data.decode('utf-8', errors='replace')
-    last = None
-    for marker in _TERMINAL.finditer(text):
-        # A JSON field can contain an old error message or a quoted terminal marker.
-        line = text[text.rfind('\n', 0, marker.start()) + 1:marker.start()].lstrip()
-        if not line.startswith(('{', '[{')):
-            last = marker
-    status = last.lastgroup if last else None
-    continuing = same and size > previous.get('size', 0)
-    if last:
-        following = _METRIC.search(text, last.end())
-        if following and '\n' in text[last.end():following.start()]:
-            text, status = text[last.end():], None
-            if previous.get('status'):
-                continuing = False
-    elif continuing and not _METRIC.search(text):
-        status = previous.get('status')
-    metrics = previous['metrics'].copy() if continuing else {}
-    curves = {'loss': [], 'acc': []}
-    for match in _METRIC.finditer(text):
-        key, value, total = match.groups()
-        key = key.lower().split('_')[-1].replace('iteration', 'iter').replace('accuracy', 'acc')
-        if len(value) > 24 or not math.isfinite(float(value)):
-            continue
-        metrics[key] = value + ('/' + total[:12] if total else '')
-        if key in curves:
-            curves[key].append(float(value))
-    for key in curves:
-        curves[key] = curves[key][-60:]
-    stamp = mtime / 1e9
-    result = dict(inode=inode, size=size, mtime=mtime, timestamp=stamp,
-                  time=time.strftime('%m-%d %H:%M:%S', time.localtime(stamp)),
-                  metrics=metrics, curves=curves, status=status)
-    _estimate(result, previous if continuing else {})
-    return result
-
-
 def _estimate(log, previous):
-    # Use the same denominator and timing rule for legacy and structured logs.
-    for field in ('anchor', 'pace', 'eta', 'percent'):
-        log.pop(field, None)
-    for axis in ('epoch', 'step', 'iter'):
+    for axis in ('epoch', 'step'):
         pair = log['metrics'].get(axis, '').split('/')
         if len(pair) != 2 or not all(x.isdigit() for x in pair):
             continue
@@ -159,27 +102,23 @@ def _summary(log, records, config):
             continue
         key = 'total_' + axis + 's'
         total = next((r['fields'][key] for r in reversed(records) if key in r['fields']), None)
-        known = metrics.get(axis, '').split('/')
-        if total is None and len(known) == 2:
-            total = known[1]
         if config['total'] and (axis == 'epoch' or last['epoch'] is None):
             total = config['total']
         metrics[axis] = str(value)
-        if total is not None and str(total).isdigit() and 0 <= value <= int(total) and int(total):
+        if type(total) is int and 0 < total <= 2**53 and value <= total:
             metrics[axis] += '/' + str(total)
         elif total is not None:
             # Never borrow a different axis's denominator when the configured total is invalid.
-            log['invalid_total'] = True
+            log['error'] = '进度与总数不匹配，请核对实验设置。'
     for target, names in [('loss', ('loss', 'train_loss', 'train/loss')),
                           ('acc', ('accuracy', 'acc', 'val_acc', 'val/accuracy'))]:
-        values = []
-        for row in records:
-            value = next((v for k, v in row['values'].items() if k.lower() in names), None)
-            if value is not None:
-                values.append(value)
-        if values:
-            log['curves'][target] = values[-60:]
-            metrics.setdefault(target, str(values[-1]))
+        # A sparse update may omit a metric. An explicit invalid value supersedes it.
+        for row in reversed(records):
+            field = next((k for k in row['fields'] if k.lower() in names), None)
+            if field is not None:
+                if field in row['values']:
+                    metrics[target] = str(row['values'][field])
+                break
 
 
 def _collect(job):
@@ -191,40 +130,33 @@ def _collect(job):
     config = job['config']
     if previous and (sample is previous or all(previous.get(k) == v for k, v in sample.items() if k != 'gpu')):
         return {'unchanged': True, 'gpu': sample.get('gpu')}
-    path = Path(job['path'])
-    binary = config['format'] == 'tensorboard' or (
-        config['format'] == 'auto' and 'tfevents' in path.name.lower())
+    sample = sample.copy()
     try:
-        records, start = decode(sample, config, path, previous, job['records'], _TERMINAL)
+        records, start = decode(sample, config, Path(job['path']), previous, job['records'], _TERMINAL)
     except ValueError as exc:
         return {'error': str(exc)[:160], 'unparsed': sample}
     records = bounded(records)
-    sample = dict(sample, window_run=start)
+    sample['window_run'] = start
     active = [r for r in records if r['run'] == records[-1]['run']]
-    old = job['log']
-    changed_run = bool(job['records'] and active and active[-1]['run'] != job['records'][-1]['run'])
-    log = progress(b'' if binary else sample['data'], {} if changed_run else old,
-                   sample['inode'], sample['size'], sample['mtime']).copy()
-    if 'error' in log:
-        return log
-    if active:
-        status = active[-1]['events'][-1]['fields'].get('status')
-        if status in ('done', 'failed'):
-            log['status'] = status
-    sample['ended'] = bool(log.get('status'))
-    if changed_run or (active and active[0]['run'] != start):
-        log.update(metrics={}, curves={'loss': [], 'acc': []})
+    history = job['records']
+    same_run = bool(active and history and active[-1]['run'] == history[-1]['run'])
+    stamp = sample['mtime'] / 1e9
+    status = sample.get('terminal')
+    if not status and active:
+        marker = active[-1]['events'][-1]['fields'].get('status')
+        if marker in ('done', 'failed'):
+            status = marker
+    sample['ended'] = bool(status)
+    log = dict(timestamp=stamp, time=time.strftime('%m-%d %H:%M:%S', time.localtime(stamp)),
+               status=status, metrics={})
     _summary(log, active, config)
-    _estimate(log, {} if changed_run else old)
-    if log.pop('invalid_total', False):
-        log['error'] = '进度与总数不匹配，请核对实验设置。'
-        log.pop('percent', None)
-        log.pop('eta', None)
+    if 'error' not in log:
+        _estimate(log, job['log'] if same_run else {})
     if job['remote']:
         log['gpu'] = gpu_data(sample['gpu']) if sample.get('gpu') else {}
     keys = list(dict.fromkeys(k for r in reversed(active) for k in r['values']))[:128]
     goal = evaluate(active, config)
-    analysis = analyze(active, config, goal=goal, previous=None if changed_run else job.get('analysis'))
+    analysis = analyze(active, config, goal=goal, previous=job.get('analysis') if same_run else None)
     return dict(sample=sample, records=records, log=log, keys=keys, goal=goal, analysis=analysis)
 
 
@@ -252,14 +184,6 @@ class Research:
                     self._add(item['path'], item['alias'], item['config'])
                 except (KeyError, ValueError, TypeError):
                     logging.warning('Invalid training source configuration, not started')
-
-    @property
-    def path(self):
-        return next((job['path'] for job in self.jobs.values()), None)
-
-    @property
-    def log(self):
-        return next((job['log'] for job in self.jobs.values()), {})
 
     def _submit(self, key, func, *args):
         version = self._versions[key]
@@ -415,7 +339,7 @@ class Research:
         status = result.get('status')
         stale = _stale(result)
         prior, job['stale'] = job.get('stale'), stale
-        if ('inode' not in old and 'task_id' not in job) or not job.get('config', {}).get('alerts', True):
+        if (not old and 'task_id' not in job) or not job.get('config', {}).get('alerts', True):
             return
         if stale and not prior:
             status = 'stale'
@@ -429,7 +353,7 @@ class Research:
     def _jobs(self, details=False):
         jobs = []
         for key, job in self.jobs.items():
-            log = {k: v for k, v in job['log'].items() if k not in ('anchor', 'pace', 'size', 'inode', 'mtime')}
+            log = {k: v for k, v in job['log'].items() if k not in ('anchor', 'pace')}
             if 'timestamp' in log:
                 log['age'] = max(0, int(time.time() - log['timestamp']))
                 log['stale'] = _stale(log)
@@ -456,11 +380,9 @@ class Research:
         return jobs
 
     def snapshot(self):
-        jobs = self._jobs()
-        return dict(gpu_enabled=self.enabled, gpu=self.gpu, jobs=jobs, watching=bool(jobs),
+        return dict(gpu_enabled=self.enabled, gpu=self.gpu, jobs=self._jobs(),
                     desktop=self.desktop, formats=list(parser_names()), receiving=bool(self.ingress),
-                    ingress_error=self.ingress_error, reports=self.reports.options, digest=self.reports.digest,
-                    filename=jobs[0]['filename'] if jobs else '', log=jobs[0]['log'] if jobs else {})
+                    ingress_error=self.ingress_error, reports=self.reports.options, digest=self.reports.digest)
 
     def _add(self, raw, host, config):
         log_source.validate_source(raw, host)
@@ -530,7 +452,7 @@ class Research:
                     raise ValueError('当前无可用样本，请检查日志连接并等待首次采集。')
                 cfg = validate_config(payload.get('config'))
                 self._trial = key, self._versions[key], token
-                self._submit('trial', preview, sample, cfg, Path(old['path']), _TERMINAL)
+                self._submit('trial', preview, sample.copy(), cfg, Path(old['path']), _TERMINAL)
                 return
             if command == 'research.stop':
                 del self.jobs[key]

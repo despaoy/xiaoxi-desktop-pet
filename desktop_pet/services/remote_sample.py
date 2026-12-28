@@ -48,10 +48,13 @@ if not stat.S_ISREG(s.st_mode):
     sys.exit(2)
 start = max(0, s.st_size - 65536)
 header = b''
-if sys.argv[1].lower().endswith(('.csv','.tsv')):
-    header = os.read(fd, min(s.st_size, 8193)).split(b'\n', 1)[0]
-    if len(header) > 8192:
+table = sys.argv[1].lower().endswith(('.csv', '.tsv'))
+if table or (start and sys.argv[1].lower().endswith(('.log', '.txt', '.out'))):
+    first = os.read(fd, min(s.st_size, 8193)).split(b'\n', 1)[0]
+    if table and len(first) > 8192:
         sys.exit(3)
+    if table or (len(first) <= 8192 and any(d in first for d in (b',', b';', b'\t'))):
+        header = first
 os.lseek(fd, start, 0)
 data = os.read(fd, s.st_size - start)
 if len(data) != s.st_size - start:
@@ -82,7 +85,7 @@ def _sample(alias, path, previous=None):
     args = ['python3', '-c', _PROBE, path]
     if previous and previous.get('data'):
         args.extend(map(str, (previous['inode'], previous['size'], zlib.crc32(previous['data'][-256:]))))
-    limit = WINDOW + GPU + 256 + (HEADER if path.lower().endswith(('.csv', '.tsv')) else 0)
+    limit = WINDOW + GPU + HEADER + 256
     ssh = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/OpenSSH/ssh.exe'
     command = [str(ssh), '-nTxa', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
                '-oUpdateHostKeys=no', '-oClearAllForwardings=yes', '-oPermitLocalCommand=no',
@@ -93,7 +96,7 @@ def _sample(alias, path, previous=None):
         timer.start()
         try:
             response = proc.stdout.read(limit)
-            if len(response) >= limit:
+            if len(response) >= limit or (response and b'\n' not in response):
                 proc.kill()
                 raise ValueError
             if proc.wait():

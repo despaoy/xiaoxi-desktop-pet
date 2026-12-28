@@ -3,7 +3,8 @@ from collections import deque
 import math
 import re
 
-from .log_parser import parse_records
+from .log_parser import parse_records, table_format
+from .remote_sample import decode_header, HEADER
 
 MAX_POINTS = 180
 MAX_EVENTS = 96
@@ -109,46 +110,71 @@ def decode(sample, config, path, old, history, terminal):
     if fmt == 'auto' and path.suffix.lower() in ('.csv', '.tsv', '.json'):
         fmt = path.suffix.lower()[1:]
     offset = sample.get('offset', 0)
+    # A .log/.out file can actually be a table. Resolve its schema before slicing
+    # off earlier rows so an incremental window never treats data as field names.
+    header = ''
+    if not tb and fmt in ('csv', 'tsv', 'auto'):
+        header = sample.get('header', '')
+        if isinstance(header, bytes):
+            header = decode_header(header)
+        if not header and not offset:
+            header = decode_header(data[:HEADER+1].partition(b'\n')[0])
+        if fmt == 'auto':
+            fmt = table_format(header) or fmt
+        if fmt not in ('csv', 'tsv'):
+            header = ''
     previous = old.get('data', b'')
     overlap = len(previous) - (offset - old.get('offset', 0))
+    sample['table_header'] = header
     append = (old.get('inode') == sample['inode'] and sample['size'] >= old['size']
+              and old.get('table_header', '') == header
               and 0 < overlap <= len(previous) and previous[-overlap:] == data[:overlap])
     # Parse full windows for framed formats and for files with an unfinished last line.
     incremental = (append and previous.endswith((b'\n', b'\r')) and not tb
                    and fmt != 'json' and not data.lstrip().startswith(b'['))
+    sample['terminal'] = None
     if tb:
         from .tb_reader import read_events
         events = read_events(data, truncated=bool(offset))
     else:
         window = data[overlap:] if incremental else data
         cut = bool(offset and not incremental)
-        header = sample.get('header', '')
-        if not header and fmt in ('csv', 'tsv') and not offset:
-            header = data.partition(b'\n')[0]
 
         def parse(block, truncated):
             return parse_records(block, format=fmt, pattern=config['pattern'],
                                  header=header, truncated=truncated)
 
-        events = []
-        if fmt in ('text', 'auto', 'log', 'txt'):
-            # Standalone end/failure lines delimit runs even if the next run starts higher.
-            restart = bool(incremental and old.get('ended'))
+        if fmt in ('text', 'auto', 'log', 'txt', 'regex'):
+            # Only complete text lines can delimit runs. JSON fields and tabular
+            # notes may quote terminal messages from unrelated experiments.
+            if cut:
+                window = window.partition(b'\n')[2]
+            events = []
+            if incremental:
+                sample['terminal'] = old.get('terminal')
+            restart = incremental and old.get('ended')
             block = bytearray()
-            for line in window.splitlines(keepends=True):
-                if not line.lstrip().startswith((b'{', b'[')) and terminal.search(line.decode('utf8', 'replace')):
-                    batch = parse(bytes(block), cut) if block else []
-                    if batch and restart:
-                        batch[0]['restart'] = True
-                    events.extend(batch)
-                    restart, cut = True, False
+
+            def flush():
+                if block:
+                    batch = parse(bytes(block), False)
+                    if batch:
+                        if restart:
+                            batch[0]['restart'] = True
+                        sample['terminal'] = None
+                        events.extend(batch)
                     block.clear()
+
+            for line in window.splitlines(keepends=True):
+                marker = (not line.lstrip().startswith((b'{', b'[{'))
+                          and terminal.search(line.decode('utf8', 'replace')))
+                if marker:
+                    flush()
+                    sample['terminal'] = marker.lastgroup
+                    restart = True
                 else:
                     block.extend(line)
-            batch = parse(bytes(block), cut) if block else []
-            if batch and restart:
-                batch[0]['restart'] = True
-            events.extend(batch)
+            flush()
         else:
             events = parse(window, cut)
     if append and not incremental:

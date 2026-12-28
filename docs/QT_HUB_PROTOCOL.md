@@ -9,11 +9,14 @@ open the database, load plugins, or write application data. The Qt theme prefere
 ## Messages
 
 Child request: `{id: unique string, action: string, payload: object}`.
-Host result: `{event: "result", id, ok, result? , error?}`.
+Host result: `{event: "result", id, ok, result?, error?, snapshot?}`.
 Child state: `{event: "minimized", value: boolean}` suspends snapshot reads while
 the window is minimized. Restoring a visible window requests fresh data immediately.
 The host still runs timers and reminders. Editing-state acknowledgements do not
-force a snapshot.
+force a snapshot. When the window is visible, a command result may carry the
+new snapshot in the same message. Success without a snapshot leaves the current
+controls intact until the next refresh. Only active views and open editors need
+the latest snapshot immediately. The request cache holds acknowledgements only.
 Host snapshot: `{event: "snapshot", snapshot: object}`.
 Host lifecycle: `{event: "show", page?, editor?}`, `{event: "hide"}`, `{event: "shutdown"}`.
 Child lifecycle: `{event: "ready"}`, `{event: "error", error: string}`.

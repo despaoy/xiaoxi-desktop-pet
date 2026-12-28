@@ -33,9 +33,9 @@ class TrainingCompareTests(unittest.TestCase):
 
     def test_sparse_and_units(self):
         w = self.dialog
-        self.assertEqual(w.metric.currentData()[0], 'loss')
-        w.metric.setCurrentIndex(1)
-        self.assertEqual(w.metric.currentData(), ('acc', '%', 1))
+        self.assertEqual(w.metric_combo.currentData()[0], 'loss')
+        w.metric_combo.setCurrentIndex(1)
+        self.assertEqual(w.metric_combo.currentData(), ('acc', '%', 1))
         self.assertEqual(set(w.plot.series), {'log', 'log2'})
         self.assertEqual(w.plot.range, (68, 80))
         a, b, c = [w.plot.points['log', i] for i in (1, 2, 3)]
@@ -48,12 +48,12 @@ class TrainingCompareTests(unittest.TestCase):
 
     def test_live_refresh_keeps_selected_metric_and_axis(self):
         w = self.dialog
-        w.metric.setCurrentIndex(1)
+        w.metric_combo.setCurrentIndex(1)
         w.axis.setCurrentIndex(1)
         data = jobs()
         data[1]['records'].append(dict(epoch=7, step=300, values={'acc': 79}))
         w.set_jobs(data)
-        self.assertEqual(w.metric.currentData(), ('acc', '%', 1))
+        self.assertEqual(w.metric_combo.currentData(), ('acc', '%', 1))
         self.assertEqual(w.axis.currentText(), 'Step')
         self.assertEqual(w.plot.series, {'log2': [(3, 300, 79)]})
         self.assertFalse(w.grab().isNull())

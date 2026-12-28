@@ -4,18 +4,22 @@ from PySide6.QtCore import Qt, QSignalBlocker, QTimer
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QGridLayout,
     QCheckBox,QComboBox,QPushButton,QSlider,QSpinBox,QLineEdit,QDialog,
     QDialogButtonBox,QMessageBox,
-    QProgressBar,QInputDialog)
+    QProgressBar,QInputDialog,QSizePolicy)
 from .timer_card import TimerCard
 from .common import Card, CardColumns, Scene, button, clear_layout, duration, label, row, set_checked
 
 
 class HomePage(QWidget):
     def __init__(self,owner):
-        super().__init__();self.owner=owner;self.signature=None
-        outer=QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);outer.setSpacing(16)
+        super().__init__()
+        self.owner = owner
+        self.signature = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(12)
         self.scene = Scene('home')
         self.scene.setMinimumHeight(148)
-        self.scene.setMaximumHeight(246)
+        self.scene.setMaximumHeight(218)
         outer.addWidget(self.scene, 1)
         self.countdown = timer_card = TimerCard(owner)
         tasks = Card()
@@ -27,6 +31,8 @@ class HomePage(QWidget):
         self.task_signature = None
         tasks.layout.addLayout(self.task_rows)
         tasks.layout.addStretch()
+        self.reminder_time = label('', 'eyebrow')
+        tasks.layout.addWidget(self.reminder_time)
         self.next_reminder = label('', 'muted')
         tasks.layout.addWidget(self.next_reminder)
         report = button('今日报告', 'chart')
@@ -50,15 +56,26 @@ class HomePage(QWidget):
         self.fav_card.layout.addWidget(row(label('常用操作', 'cardTitle'), edit))
         self.fav_card.layout.addLayout(self.favorites)
         outer.addWidget(self.fav_card)
-        command=Card();self.input=QLineEdit();self.input.setPlaceholderText('例如：10分钟后提醒我喝水 / 添加待办 读书')
-        self.input.setMaxLength(1000);self.send=button('执行','play',True);self.send.clicked.connect(self.run_command);self.input.returnPressed.connect(self.run_command)
-        command.layout.addWidget(row(self.input,self.send));self.input.setToolTip('本地规则解析，不上传输入内容。');outer.addWidget(command)
+        self.input = QLineEdit()
+        self.input.setPlaceholderText('快速添加，例如 10 分钟后提醒我喝水')
+        self.input.setToolTip('本地规则解析，不上传输入内容。')
+        self.input.setMaxLength(1000)
+        self.send = button('执行', 'play', True)
+        self.send.clicked.connect(self.run_command)
+        self.input.returnPressed.connect(self.run_command)
+        self.fav_card.layout.addWidget(row(self.input, self.send))
+
     def run_command(self):
-        text=self.input.text().strip()
-        if not text:return
-        def done(result):
-            if self.input.text().strip()==text:self.input.clear()
-        self.owner.dispatch('command.run',{'text':text},self.send,done)
+        text = self.input.text().strip()
+        if not text:
+            return
+
+        def done(_):
+            if self.input.text().strip() == text:
+                self.input.clear()
+
+        self.owner.dispatch('command.run', {'text': text}, self.send, done)
+
     def update_snapshot(self,s):
         self.countdown.update_snapshot(s)
         todos = s.get('todos', [])
@@ -68,7 +85,7 @@ class HomePage(QWidget):
         minutes = s.get('summary', {}).get('focus_minutes', 0)
         self.scene.caption.setText(f'今日专注 {minutes:g} 分钟    ·    {len(pending)} 件待办')
         visible = (pending + [item for item in todos if item.get('done')])[:3]
-        signature = repr(visible)
+        signature = [(item.get('id'), item.get('title'), item.get('done')) for item in visible]
         if signature != self.task_signature:
             self.task_signature = signature
             clear_layout(self.task_rows)
@@ -87,26 +104,30 @@ class HomePage(QWidget):
                 check.setEnabled(bool(task_id))
                 check.clicked.connect(lambda done, key=task_id, box=check: self.toggle_task(key, done, box))
                 self.task_rows.addWidget(check)
-        reminders=[x for x in s.get('reminders',[]) if not x.get('done') and not x.get('paused')]
-        reminders.sort(key=lambda x:str(x.get('due','')))
-        self.next_reminder.setText(('下次提醒 · '+str(reminders[0].get('due',''))[5:16].replace('T',' ')+'\n'+reminders[0].get('title','')) if reminders else '暂无待提醒事项，随时可以添加。')
-        actions={x['id']:x for x in s.get('actions',[])}
-        sig=repr([(key,actions.get(key)) for key in s.get('favorites',[])])
-        if sig!=self.signature:
-            self.signature=sig;clear_layout(self.favorites)
-            for key in s.get('favorites',[]):
-                a=actions.get(key)
-                if not a:continue
-                shortcut = button(a['title'], 'spark')
-                shortcut.setEnabled(a.get('enabled', True))
+        reminder = min((r for r in s.get('reminders', []) if not r.get('done') and not r.get('paused')),
+                       key=lambda r: str(r.get('due', '')), default=None)
+        self.reminder_time.setVisible(bool(reminder))
+        if reminder:
+            due = str(reminder.get('due', ''))[5:16].replace('T', ' ')
+            self.reminder_time.setText(f'下一条提醒  ·  {due}')
+        self.next_reminder.setText(reminder.get('title', '') if reminder else '暂无提醒')
+        actions = {a['id']: a for a in s.get('actions', [])}
+        sig = [(key, actions[key]['title'], actions[key].get('enabled', True))
+               for key in s.get('favorites', []) if key in actions]
+        if sig != self.signature:
+            self.signature = sig
+            clear_layout(self.favorites)
+            for key, title, enabled in sig:
+                shortcut = button(title, 'spark')
+                shortcut.setEnabled(enabled)
                 shortcut.clicked.connect(
                     lambda checked=False, k=key, w=shortcut:
                     self.owner.dispatch('action.invoke', {'id': k}, w)
                 )
                 index = self.favorites.count()
                 self.favorites.addWidget(shortcut, index // 2, index % 2)
-            if not self.favorites.count():self.favorites.addWidget(label('还没有常用操作，点击编辑选几项吧。','muted'))
-
+            if not sig:
+                self.favorites.addWidget(label('点击编辑添加常用操作。', 'muted'))
 
     def toggle_task(self, key, done, box):
         box.setChecked(not done)
@@ -136,57 +157,166 @@ class InteractionPage(QWidget):
             for i,a in enumerate(actions):
                 b=button(a['title'],'heart');b.setMinimumHeight(55);b.setEnabled(a.get('enabled',True));b.clicked.connect(lambda checked=False,k=a['id'],w=b:self.owner.dispatch('action.invoke',{'id':k},w,lambda _:self.scene.play_clip(k)));self.actions.addWidget(b,i//2,i%2)
             if not actions:self.actions.addWidget(label('互动插件未启用，请前往设置查看。','muted'),0,0)
+
+
+class _UsageItem(QWidget):
+    """Update a visible record without recreating its controls or losing focus."""
+    def __init__(self, page, is_app):
+        super().__init__()
+        self.record = None
+        self.is_app = is_app
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 2, 0, 2)
+        self.name = label('', wrap=False)
+        self.elapsed = label('', wrap=False)
+        self.elapsed.setMinimumWidth(self.elapsed.fontMetrics().horizontalAdvance('000:00:00'))
+        self.elapsed.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        if is_app:
+            details = QVBoxLayout()
+            details.setSpacing(2)
+            self.name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            self.note = label('', 'muted')
+            details.addWidget(self.name)
+            details.addWidget(self.note)
+            layout.addLayout(details, 1)
+            layout.addWidget(self.elapsed)
+            for title, icon, action in (('分类', 'folder', page.change_category), ('限时', 'clock', page.change_limit)):
+                control = button(title, icon)
+                control.clicked.connect(lambda checked=False, fn=action: fn(self.record))
+                layout.addWidget(control)
+        else:
+            self.name.setMinimumWidth(48)
+            self.bar = QProgressBar()
+            self.bar.setRange(0, 1000)
+            self.bar.setTextVisible(False)
+            self.bar.setFixedHeight(10)
+            layout.addWidget(self.name)
+            layout.addWidget(self.bar, 1)
+            layout.addWidget(self.elapsed)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.is_app and self.record:
+            self._fit_name()
+
+    def _fit_name(self):
+        title = self.record.get('display') or self.record['id']
+        self.name.setText(self.name.fontMetrics().elidedText(title, Qt.ElideRight, self.name.width()))
+
+    def sync(self, record, maximum):
+        seconds = record.get('seconds', 0)
+        if not self.is_app:
+            self.bar.setValue(round(seconds / maximum * 1000))
+        if self.record == record:
+            return
+        old = self.record
+        self.record = record.copy()
+        self.elapsed.setText(duration(seconds))
+        if old and all(old.get(key) == record.get(key) for key in ('display', 'category', 'limit')):
+            return
+        if not self.is_app:
+            self.name.setText(record['day'][5:] if 'day' in record else record['name'])
+        else:
+            self._fit_name()
+            self.name.setToolTip(record.get('display') or record['id'])
+            limit = f"每日 {record['limit']} 分钟" if record.get('limit') else '不限时'
+            self.note.setText(f"{record.get('category', '其他')} · {limit}")
+
+
 class UsagePage(QWidget):
-    def __init__(self,owner):
-        super().__init__();self.owner=owner;self.sig=None;self.snapshot={}
-        l=QVBoxLayout(self);l.setContentsMargins(0,0,0,0);l.setSpacing(15)
-        l.addWidget(label('时间回顾', 'heading'))
-        self.range=QComboBox();self.range.addItem('今天',1);self.range.addItem('近 7 天',7);self.range.addItem('近 30 天',30)
-        self.range.activated.connect(lambda index:owner.dispatch('usage.range',{'days':self.range.itemData(index)},self.range))
-        self.scope=QComboBox();self.scope.addItem('全部记录','all');self.scope.addItem('屏幕上的应用','screen')
-        self.scope.activated.connect(lambda index:owner.dispatch('usage.scope',{'scope':self.scope.itemData(index)},self.scope))
-        self.pause=button('暂停统计','pause');self.pause.clicked.connect(lambda:owner.dispatch('usage.enabled',{'enabled':not self.snapshot.get('usage',{}).get('enabled',True)},self.pause))
-        l.addWidget(row(self.range,self.scope,self.pause));self.status=label('正在读取使用记录…','muted');l.addWidget(self.status)
-        self.total=label('—','timer');self.total.setStyleSheet('font-size:32px;font-weight:600;');l.addWidget(self.total)
-        self.daily=Card('每日使用时长');self.daily_rows=QVBoxLayout();self.daily.layout.addLayout(self.daily_rows);l.addWidget(self.daily)
-        self.apps=Card('应用使用排行');self.app_rows=QVBoxLayout();self.apps.layout.addLayout(self.app_rows);l.addWidget(self.apps)
-        self.categories=Card('分类使用分布');self.category_rows=QVBoxLayout();self.categories.layout.addLayout(self.category_rows);l.addWidget(self.categories)
-        rest=Card('连续使用提醒');self.break_minutes=QSpinBox();self.break_minutes.setRange(0,1440);self.break_minutes.setSuffix(' 分钟');self.break_minutes.setSpecialValueText('关闭');self.break_dirty=False
-        self.break_minutes.valueChanged.connect(lambda value:setattr(self,'break_dirty',True))
-        save=button('保存','check');save.clicked.connect(lambda:owner.dispatch('usage.break',{'minutes':self.break_minutes.value()},save,lambda result:setattr(self,'break_dirty',False)));rest.layout.addWidget(row(self.break_minutes,save));l.addWidget(rest)
-        l.addWidget(label('使用时长不等于专注时长；不采集网页正文、聊天内容或键盘文字。','muted'))
-        for card in (self.daily,self.apps,self.categories,rest):l.removeWidget(card)
-        l.insertWidget(5,CardColumns(self.daily,self.apps));l.insertWidget(6,CardColumns(self.categories,rest))
-        l.addStretch()
-    def update_snapshot(self,s):
-        self.snapshot=s;u=s.get('usage',{});error=u.get('error')
-        self.status.setText('读取失败：'+str(error) if error else ('正在记录' if u.get('enabled',True) else '统计已暂停，历史记录仍保留'))
-        self.total.setText('—' if error else duration(u.get('total',0)))
-        self.pause.setText('暂停统计' if u.get('enabled',True) else '恢复统计')
-        with QSignalBlocker(self.range):self.range.setCurrentIndex(max(0,self.range.findData(u.get('days',1))))
-        with QSignalBlocker(self.scope):self.scope.setCurrentIndex(max(0,self.scope.findData(u.get('scope','all'))))
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.snapshot = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        self.status = label('正在读取使用记录…', 'muted')
+        self.status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        layout.addWidget(row(label('时间回顾', 'heading'), self.status))
+        self.range = QComboBox()
+        for title, days in [('今天', 1), ('近 7 天', 7), ('近 30 天', 30)]:
+            self.range.addItem(title, days)
+        self.range.activated.connect(lambda index: owner.dispatch(
+            'usage.range', {'days': self.range.itemData(index)}, self.range))
+        self.scope = QComboBox()
+        self.scope.addItem('全部记录', 'all')
+        self.scope.addItem('屏幕上的应用', 'screen')
+        self.scope.activated.connect(lambda index: owner.dispatch(
+            'usage.scope', {'scope': self.scope.itemData(index)}, self.scope))
+        self.pause = button('暂停统计', 'pause')
+        self.pause.clicked.connect(lambda: owner.dispatch(
+            'usage.enabled', {'enabled': not self.snapshot.get('usage', {}).get('enabled', True)}, self.pause))
+        layout.addWidget(row(self.range, self.scope, self.pause))
+        self.total = label('—', 'timer')
+        self.total.setStyleSheet('font-size:32px;font-weight:600;')
+        self.total.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.daily = Card()
+        self.daily.layout.addWidget(row(label('累计使用', 'cardTitle'), self.total))
+        self.apps = Card('应用使用排行')
+        self.categories = Card('分类使用分布')
+        self.groups = {}
+        for card, key in [(self.daily, 'day'), (self.apps, 'id'), (self.categories, 'name')]:
+            rows = QVBoxLayout()
+            rows.setSpacing(8)
+            empty = label('暂无使用记录', 'muted')
+            card.layout.addLayout(rows)
+            card.layout.addWidget(empty)
+            card.layout.addStretch()
+            self.groups[key] = (rows, empty, {})
+        rest = Card('连续使用提醒')
+        self.break_minutes = QSpinBox()
+        self.break_minutes.setRange(0, 1440)
+        self.break_minutes.setSuffix(' 分钟')
+        self.break_minutes.setSpecialValueText('关闭')
+        self.break_dirty = False
+        self.break_minutes.valueChanged.connect(lambda value: setattr(self, 'break_dirty', True))
+        save = button('保存', 'check')
+        save.clicked.connect(lambda: owner.dispatch('usage.break', {'minutes': self.break_minutes.value()},
+                                                     save, lambda result: setattr(self, 'break_dirty', False)))
+        rest.layout.addWidget(row(self.break_minutes, save))
+        rest.layout.addWidget(label('设为 0 可关闭提醒。使用统计只记录应用时长。', 'muted'))
+        rest.layout.addStretch()
+        layout.addWidget(CardColumns(self.daily, self.apps, breakpoint=830))
+        layout.addWidget(CardColumns(self.categories, rest))
+        layout.addStretch()
+
+    def _sync_rows(self, key, records):
+        layout, empty, items = self.groups[key]
+        empty.setVisible(not records)
+        maximum = max(1, max((r.get('seconds', 0) for r in records), default=0)) if key != 'id' else 1
+        for old in items.keys() - {rec[key] for rec in records}:
+            item = items.pop(old)
+            layout.removeWidget(item)
+            item.hide()
+            item.deleteLater()
+        for position, record in enumerate(records):
+            identity = record[key]
+            if identity not in items:
+                items[identity] = _UsageItem(self, key == 'id')
+            item = items[identity]
+            if position >= layout.count() or layout.itemAt(position).widget() is not item:
+                layout.insertWidget(position, item)
+            item.sync(record, maximum)
+
+    def update_snapshot(self, s):
+        self.snapshot = s
+        usage = s.get('usage', {})
+        error = usage.get('error')
+        enabled = usage.get('enabled', True)
+        self.status.setText(f'读取失败 · {error}' if error else ('正在记录' if enabled else '统计已暂停'))
+        self.total.setText('—' if error else duration(usage.get('total', 0)))
+        self.pause.setText('暂停统计' if enabled else '恢复统计')
+        for combo, value in [(self.range, usage.get('days', 1)), (self.scope, usage.get('scope', 'all'))]:
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(max(0, combo.findData(value)))
         if not self.break_dirty:
-            with QSignalBlocker(self.break_minutes):self.break_minutes.setValue(int(u.get('break_minutes',0) or 0))
-        sig=repr((u.get('daily'),u.get('records'),u.get('categories'),error))
-        if sig==self.sig:return
-        self.sig=sig
-        for layout in (self.daily_rows,self.app_rows,self.category_rows):clear_layout(layout)
-        if error:
-            self.daily_rows.addWidget(label('暂时无法读取记录，请稍后重试；不会把错误当成零记录。','muted'));return
-        daily=u.get('daily',[]);maximum=max([x.get('seconds',0) for x in daily]+[1])
-        for record in daily:
-            bar=QProgressBar();bar.setRange(0,1000);bar.setValue(round(record.get('seconds',0)/maximum*1000));bar.setTextVisible(False);bar.setMaximumHeight(12)
-            text=label(str(record.get('day',''))[5:],wrap=False);text.setMinimumWidth(45)
-            self.daily_rows.addWidget(row(text,bar,label(duration(record.get('seconds',0)),wrap=False)))
-        if not daily:self.daily_rows.addWidget(label('暂无使用记录。','muted'))
-        for a in u.get('records',[]):
-            item=QWidget();r=QHBoxLayout(item);r.setContentsMargins(0,3,0,3)
-            limit_text=f"每日限时 {a['limit']} 分钟" if a.get('limit') else '未设置限时'
-            info=label(a.get('display',a.get('id',''))+'\n'+a.get('category','其他')+' · '+limit_text);r.addWidget(info,1);r.addWidget(label(duration(a.get('seconds',0)),wrap=False))
-            cat=button('分类','folder');cat.clicked.connect(lambda checked=False,rec=a:self.change_category(rec));r.addWidget(cat)
-            limit=button('限时','clock');limit.clicked.connect(lambda checked=False,rec=a:self.change_limit(rec));r.addWidget(limit);self.app_rows.addWidget(item)
-        if not u.get('records'):self.app_rows.addWidget(label('暂无应用记录。','muted'))
-        for c in u.get('categories',[]):self.category_rows.addWidget(row(label(c.get('name','其他')),label(duration(c.get('seconds',0)))))
+            with QSignalBlocker(self.break_minutes):
+                self.break_minutes.setValue(int(usage.get('break_minutes', 0) or 0))
+        for key, group in [('day', 'daily'), ('id', 'records'), ('name', 'categories')]:
+            self._sync_rows(key, [] if error else usage.get(group, []))
+            self.groups[key][1].setText('记录暂不可用' if error else '暂无使用记录')
+
     def change_category(self, app):
         dialog = QDialog(self.owner)
         dialog.setWindowTitle('应用分类')

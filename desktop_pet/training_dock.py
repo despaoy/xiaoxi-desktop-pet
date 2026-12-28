@@ -3,7 +3,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QApplication, QToolButton, QWidget
 
-from .menu import menu_font
+from .menu import menu_font, menu_palette
 from .training_chart import TrainingCard, job_color
 from .training_detail import RecordDialog
 from .ui import safe
@@ -31,7 +31,7 @@ def _beside(panel, size, area):
     return min(clipped, key=overlap)
 
 
-def _summary(job):
+def _summary(job, colors):
     log, goal = job.get('log', {}), job.get('goal', {})
     title = job.get('config', {}).get('name') or job['filename']
     percent = log.get('percent')
@@ -40,7 +40,7 @@ def _summary(job):
         status = '采集异常'
     elif log.get('stale'):
         status = '未更新'
-    color = '#ffca8b' if status and status != '已完成' else job_color(job)
+    color = colors.danger if status and status != '已完成' else job_color(job, colors)
     right = status or (f'{percent}%' if percent is not None else '—')
     metrics = log.get('metrics', {})
     progress = next((f'{k.title()} {metrics[k]}' for k in ('epoch', 'step', 'iter') if k in metrics), '')
@@ -93,7 +93,7 @@ class _Row(QAbstractButton):
 
     def paintEvent(self, event):
         title, right, origin, eta, current, aim, percent, color = self.data
-        compact = self.dock.compact
+        compact, c = self.dock.compact, self.dock.colors
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
             if self.dock.selected == self.key or self.underMouse():
@@ -104,7 +104,7 @@ class _Row(QAbstractButton):
                 p.setPen(tone)
                 p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 10, 10)
 
-            def line(top, left, text, size, bold=False, shade='#edf0ff', accent=color):
+            def line(top, left, text, size, bold=False, shade=c.ink, accent=color):
                 p.setFont(menu_font(size, bold))
                 fm = p.fontMetrics()
                 box = QRect(10, top, self.width() - 20, 19)
@@ -119,15 +119,15 @@ class _Row(QAbstractButton):
             line(4, title, right, 12 if compact else 13, True)
             bar = QRectF(10, 26, self.width() - 20, 4 if compact else 5)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor('#3a4058'))
+            p.setBrush(QColor(c.line))
             p.drawRoundedRect(bar, 2, 2)
             if percent:
                 bar.setWidth(bar.width() * min(100, max(0, percent)) / 100)
                 p.setBrush(QColor(color))
                 p.drawRoundedRect(bar, 2, 2)
             if not compact:
-                line(34, origin, eta, 11, shade='#b4bed9', accent='#b4bed9')
-            line(33 if compact else 55, current, aim, 11 if compact else 12, shade='#dce2f6')
+                line(34, origin, eta, 11, shade=c.muted, accent=c.muted)
+            line(33 if compact else 55, current, aim, 11 if compact else 12)
 
 
 class TrainingDock(QWidget):
@@ -157,6 +157,20 @@ class TrainingDock(QWidget):
         self.fold_button = self._button('−', '折叠或展开', self._fold)
         self.exit_button = self._button('×', '关闭桌面监控，继续采集', self._disable)
         self.caption = ''
+        self.colors = None
+        self._theme()
+
+    def _theme(self):
+        c = menu_palette()
+        if c == self.colors:
+            return
+        self.colors = c
+        self.setStyleSheet(f'QToolButton{{background:transparent;border:0;border-radius:7px;'
+                           f'font:17px "Segoe UI";color:{c.muted}}}'
+                           f'QToolButton:hover{{background:{c.hover};color:{c.accent}}}')
+        if self.card:
+            self.card.apply_theme(c)
+        self.update()
 
     def _button(self, text, title, action):
         button = QToolButton(self)
@@ -165,8 +179,6 @@ class TrainingDock(QWidget):
         button.setAccessibleName(title)
         button.setCursor(Qt.PointingHandCursor)
         button.setFixedSize(25, 25)
-        button.setStyleSheet('QToolButton{background:transparent;border:0;border-radius:7px;'
-                             'font:17px "Segoe UI";color:#c3cce4}QToolButton:hover{background:#43465e}')
         button.clicked.connect(action)
         return button
 
@@ -233,17 +245,19 @@ class TrainingDock(QWidget):
             self.hide()
             self.jobs.clear()
             return
+        self._theme()
         self.jobs = {j['id']: j for j in jobs}
         changed = list(self.rows) != list(self.jobs)
         if self.selected is not None and self.selected not in self.jobs:
             self._dismiss()
         if changed:
-            for row in self.rows.values():
+            for key in self.rows.keys() - self.jobs.keys():
+                row = self.rows[key]
                 row.hide()
                 row.deleteLater()
-            self.rows = {k: _Row(self, k) for k in self.jobs}
+            self.rows = {k: self.rows.get(k) or _Row(self, k) for k in self.jobs}
         for k, row in self.rows.items():
-            row.refresh(_summary(self.jobs[k]))
+            row.refresh(_summary(self.jobs[k], self.colors))
         logs = [j.get('log', {}) for j in jobs]
         alerts = sum(bool(l.get('error') or l.get('stale') or l.get('status') == 'failed') for l in logs)
         title = f'监控 · {len(jobs)} 项'
@@ -259,8 +273,8 @@ class TrainingDock(QWidget):
         if self.selected is not None:
             old, job = self.card.job, self.jobs[self.selected]
             # Age ticks alone leave the chart and its hover position unchanged.
-            if (old.get('records') is not job.get('records') or old.get('goal') != job.get('goal')
-                    or old.get('config') != job.get('config')
+            if (old.get('records') is not job.get('records')
+                    or any(old.get(k) != job.get(k) for k in ('goal', 'config', 'filename', 'remote', 'keys'))
                     or any(old['log'].get(k) != job['log'].get(k) for k in ('stale', 'error', 'status'))):
                 self.card.set_job(job)
         if not self.isVisible():
@@ -269,16 +283,19 @@ class TrainingDock(QWidget):
     def paintEvent(self, event):
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(QColor('#393f56'))
-            p.setBrush(QColor('#212539'))
+            p.setPen(QColor(self.colors.line))
+            p.setBrush(QColor(self.colors.card))
             p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 17, 17)
-            p.setPen(QPen(QColor('#adb7d1'), 2.5, Qt.SolidLine, Qt.RoundCap))
+            if not self.folded:
+                p.setPen(QColor(self.colors.line))
+                p.drawLine(14, 37, self.width() - 14, 37)
+            p.setPen(QPen(QColor(self.colors.disabled), 2.5, Qt.SolidLine, Qt.RoundCap))
             for x in (16, 21):
                 for y in (15, 20, 25):
                     p.drawPoint(x, y)
             p.setFont(menu_font(13, True))
-            p.setPen(QColor('#edf0ff'))
-            p.drawText(QRect(31, 0, self.width()-94, 39), Qt.AlignLeft | Qt.AlignVCenter, self.caption)
+            p.setPen(QColor(self.colors.ink))
+            p.drawText(QRect(31, 0, self.width() - (94 if self.folded else 120), 39), Qt.AlignLeft | Qt.AlignVCenter, self.caption)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and event.position().y() <= 38:
@@ -313,7 +330,7 @@ class TrainingDock(QWidget):
         self.hover.stop()
         self.leave.stop()
         if self.card is None:
-            card = self.card = TrainingCard()
+            card = self.card = TrainingCard(self.colors)
             card.installEventFilter(self)
             card.pinRequested.connect(self._pin)
             card.closeRequested.connect(self._dismiss)
@@ -321,13 +338,14 @@ class TrainingDock(QWidget):
             card.recordRequested.connect(self._record)
         if self.selected != key:
             self._close_record()
-        self.selected = key
-        self.card.set_job(self.jobs[key])
+            if self.selected in self.rows:
+                self.rows[self.selected].update()
+            self.selected = key
+            self.rows[key].update()
+            self.card.set_job(self.jobs[key])
         self.card.set_pinned(self.pinned)
         self._position_card()
         self.card.show()
-        for row in self.rows.values():
-            row.update()
 
     def _pin(self):
         self.pinned = not self.pinned
@@ -379,13 +397,13 @@ class TrainingDock(QWidget):
         self.hover.stop()
         self.leave.stop()
         self.pinned = False
+        if self.selected in self.rows:
+            self.rows[self.selected].update()
         self.pending = self.selected = None
         self._close_record()
         if self.card:
             self.card.hide()
             self.card.set_job({})
-        for row in self.rows.values():
-            row.update()
 
     def closeEvent(self, event):
         self._dismiss()

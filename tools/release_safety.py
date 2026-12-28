@@ -6,6 +6,7 @@ artifacts; it is not a general scanner for arbitrary private content.
 """
 from pathlib import Path
 import argparse
+import hashlib
 import os
 import stat
 
@@ -51,10 +52,24 @@ def audit_distribution(directory):
     return sorted(findings)
 
 
+def fingerprint(root):
+    """Identify the checked package by relative names and contents, including empty directories."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob('*')):
+        digest.update(path.relative_to(root).as_posix().encode() + b'\0')
+        if path.is_file():
+            with path.open('rb') as stream:
+                digest.update(hashlib.file_digest(stream, 'sha256').digest())
+        else:
+            digest.update(b'/')
+    return digest.hexdigest()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
     parser.add_argument('--require-output', action='store_true')
+    parser.add_argument('--fingerprint', action='store_true')
     args = parser.parse_args(argv)
     if args.require_output and not args.directory.is_dir():
         parser.exit(1, 'Release audit failed: build output is missing.\n')
@@ -66,6 +81,11 @@ def main(argv=None):
         parser.exit(1, 'Release audit blocked: local data or links found. '
                     'Back up this output and choose a clean build directory; '
                     'nothing was deleted.\n' + '\n'.join(findings) + '\n')
+    if args.fingerprint:
+        if not (args.directory / 'XiaoXi.exe').is_file() or not (args.directory / '_internal').is_dir():
+            parser.exit(1, 'Not a desktop package.')
+        print(fingerprint(args.directory))
+        return 0
     print('Release audit passed: no known local data paths or SQLite artifacts.')
     return 0
 

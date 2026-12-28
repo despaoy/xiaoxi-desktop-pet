@@ -89,6 +89,32 @@ class Popups(TestCase):
         self.assertIsNone(app.bubble)
         app.scheduler.call_later.assert_called_once_with(200, app.next_bubble)
 
+    def test_short_notice_is_compact_and_reduced_motion_is_respected(self):
+        app = self.app
+        app.store.get.return_value = False
+        app.queue.append(('小汐', '你好', None))
+        app.next_bubble()
+        win = app.bubble
+        self.assertLess(win.height(), 100)
+        self.assertLess(win.width(), 240)
+        self.assertLess(win.geometry().right(), 0)
+        self.assertEqual(win.windowOpacity(), 1)
+        self.assertEqual(win.fade.state(), win.fade.State.Stopped)
+        close = win.findChild(QPushButton)
+        self.assertEqual(close.accessibleName(), '关闭')
+        close.click()
+        self.assertIsNone(app.bubble)
+
+    def test_unbroken_log_field_stays_readable_on_monitor(self):
+        app = self.app
+        text = 'x' * 150
+        app.queue.append(('训练监视', text, None))
+        app.next_bubble()
+        win = app.bubble
+        self.assertLessEqual(win.width(), 300)
+        self.assertEqual(win.findChild(QPlainTextEdit).toPlainText(), text)
+        app.dismiss_bubble()
+
     def test_failure_retry_then_close(self):
         app = self.app
         app.close = Mock()

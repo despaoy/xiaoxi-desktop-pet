@@ -5,15 +5,16 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QPushButton, QWidget
 
+from .menu import menu_palette
+from .theme import DARK
 
-_INK = '#eff2ff'
-_MUTED = '#adb7d1'
-_AMBER = '#ffda8e'
+_LIGHT_COLORS = {'log': '#6045bf', 'log2': '#097365', 'log3': '#2364a7', 'log4': '#a34925'}
 _COLORS = {'log': '#b9a7ff', 'log2': '#71dfcb', 'log3': '#8dc9ff', 'log4': '#ffbb9c'}
 
 
-def job_color(job):
-    return _COLORS.get(job.get('id'), _COLORS['log'])
+def job_color(job, palette=DARK):
+    colors = _COLORS if palette == DARK else _LIGHT_COLORS
+    return colors.get(job.get('id'), colors['log'])
 
 
 def _num(value, unit=''):
@@ -31,7 +32,7 @@ def _coordinate(record):
     return ' · '.join(parts)
 
 
-def _text(painter, box, text, size=12, color=_INK, bold=False, align=Qt.AlignLeft):
+def _text(painter, box, text, size=12, color=DARK.ink, bold=False, align=Qt.AlignLeft):
     font = painter.font()
     font.setPixelSize(size)
     font.setBold(bold)
@@ -47,7 +48,7 @@ class TrainingCard(QWidget):
     recordRequested = Signal(int)
     editRequested = Signal()
 
-    def __init__(self):
+    def __init__(self, colors=None):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
                          Qt.WindowDoesNotAcceptFocus)
         self.setWindowTitle('小汐 · 实验详情')
@@ -58,16 +59,10 @@ class TrainingCard(QWidget):
         font = self.font()
         font.setFamily('Microsoft YaHei UI')
         self.setFont(font)
-        self.setStyleSheet("""
-            QPushButton {color:#dfe3fb;background:#30364d;font-size:12px;
-                         border:none;border-radius:7px}
-            QPushButton:checked {background:#4b486e;color:#f4f2ff}
-            QPushButton:hover {background:#464f73}
-            QPushButton:disabled {color:#8791ae;background:#252b40}
-        """)
+        self.apply_theme(colors or menu_palette())
         self.job = {}
         self._snapshot = self._pointer = None
-        self.metric = self.axis = self.hover = self.preferred_axis = None
+        self.metric_key = self.axis = self.hover = self.preferred_axis = None
         self.keys = []
         self.points = []
         self.samples = []
@@ -84,6 +79,18 @@ class TrainingCard(QWidget):
         for button in (self.epoch, self.step):
             button.setCheckable(True)
         self.set_job({})
+
+    def apply_theme(self, colors):
+        self.colors = c = colors
+        self.amber = '#ffda8e' if c == DARK else '#965900'
+        self.setStyleSheet(f"""
+            QPushButton {{color:{c.ink};background:{c.soft};font-size:12px;
+                         border:none;border-radius:7px}}
+            QPushButton:hover {{background:{c.hover}}}
+            QPushButton:checked {{background:{c.hover};color:{c.accent};border:1px solid {c.accent}}}
+            QPushButton:disabled {{color:{c.disabled};background:{c.soft}}}
+        """)
+        self.update()
 
     def _button(self, text, x, y, w, callback, name=None):
         button = QPushButton(text, self)
@@ -115,7 +122,7 @@ class TrainingCard(QWidget):
             return
         previous = None
         if self.job.get('id') != job.get('id'):
-            self.metric = self.axis = self.preferred_axis = None
+            self.metric_key = self.axis = self.preferred_axis = None
         elif self.hover is not None:
             previous = self._snapshot[-1][self.samples[self.hover][0]]
         self._snapshot = snapshot
@@ -129,10 +136,10 @@ class TrainingCard(QWidget):
         self.keys = [k for k in job.get('keys', []) if k in available]
         ordered = set(self.keys)
         self.keys.extend(k for k in available if k not in ordered)
-        if self.metric not in self.keys:
+        if self.metric_key not in self.keys:
             primary = job.get('goal', {}).get('metric')
             loss = next((k for name in ('train_loss', 'train/loss', 'loss') for k in self.keys if k.lower() == name), None)
-            self.metric = loss or (primary if primary in self.keys else next(iter(self.keys), None))
+            self.metric_key = loss or (primary if primary in self.keys else next(iter(self.keys), None))
         self.prev.setEnabled(len(self.keys) > 1)
         self.next.setEnabled(len(self.keys) > 1)
         pointer = self._pointer
@@ -150,7 +157,7 @@ class TrainingCard(QWidget):
 
     def cycle(self, direction):
         if self.keys:
-            self.metric = self.keys[(self.keys.index(self.metric) + direction) % len(self.keys)]
+            self.metric_key = self.keys[(self.keys.index(self.metric_key) + direction) % len(self.keys)]
             self._rebuild()
 
     def set_axis(self, axis):
@@ -162,12 +169,12 @@ class TrainingCard(QWidget):
         goal = self.job.get('goal', {})
         self.unit = ''
         scale = 1
-        if self.metric and self.metric == goal.get('metric'):
+        if self.metric_key and self.metric_key == goal.get('metric'):
             self.unit = goal.get('unit', '')
             scale = self.job.get('config', {}).get('scale', 1)
         data = []
         for index, row in self.rows:
-            value = row.get('values', {}).get(self.metric)
+            value = row.get('values', {}).get(self.metric_key)
             if value is None or not isfinite(value * scale):
                 continue
             val = any(e.get('phase') in ('val', 'validation', 'eval', 'test') for e in row.get('events', ()))
@@ -233,30 +240,30 @@ class TrainingCard(QWidget):
             event.ignore()
 
     def paintEvent(self, event):
-        color = job_color(self.job)
+        color = job_color(self.job, self.colors)
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(QColor('#393f56'))
-            p.setBrush(QColor('#212539'))
+            p.setPen(QColor(self.colors.line))
+            p.setBrush(QColor(self.colors.card))
             p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 18, 18)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor('#2a2f46'))
+            p.setBrush(QColor(self.colors.soft))
             p.drawRoundedRect(QRectF(17, 70, 330, 106), 11, 11)
             p.setBrush(QColor(color))
             p.drawEllipse(QPointF(23, 25), 4, 4)
             self._header(p, color)
-            _text(p, QRectF(44, 186, 138, 26), self.metric or '等待指标', 13, _INK, True, Qt.AlignCenter)
+            _text(p, QRectF(44, 186, 138, 26), self.metric_key or '等待指标', 13, self.colors.ink, True, Qt.AlignCenter)
             if self.samples:
                 self._plot(p, color)
             else:
-                _text(p, QRectF(16, 222, 332, 153), '等待可绘制的数值记录', 13, _MUTED,
+                _text(p, QRectF(16, 222, 332, 153), '等待可绘制的数值记录', 13, self.colors.muted,
                       align=Qt.AlignCenter)
-                _text(p, QRectF(18, 402, 240, 26), '可通过最新记录查看现有字段', 12, _MUTED)
+                _text(p, QRectF(18, 402, 240, 26), '可通过最新记录查看现有字段', 12, self.colors.muted)
 
     def _header(self, p, color):
         job = self.job
         title = job.get('config', {}).get('name') or job.get('filename') or '实验详情'
-        _text(p, QRectF(35, 12, 212, 26), title, 15, _INK, True)
+        _text(p, QRectF(35, 12, 212, 26), title, 15, self.colors.ink, True)
         log = job.get('log', {})
         state = ''
         if log.get('error'):
@@ -269,25 +276,24 @@ class TrainingCard(QWidget):
         location = _coordinate(self.rows[-1][1]) if self.rows else '等待数据'
         where = f'{origin} · 第 {self.run} 段 · {location}'
         _text(p, QRectF(18, 40, 328, 22), state + ' · ' + where if state else where, 12,
-              _AMBER if state else _MUTED)
+              self.amber if state else self.colors.muted)
         goal = job.get('goal', {})
         name = goal.get('metric')
-        larger = goal.get('direction') == 'max'
         arrow = {'max': ' ↑ 越高越好', 'min': ' ↓ 越低越好'}.get(goal.get('direction'), '')
-        _text(p, QRectF(29, 79, 222, 25), name + arrow if name else '实验目标', 13, _INK, True)
+        _text(p, QRectF(29, 79, 222, 25), name + arrow if name else '实验目标', 13, self.colors.ink, True)
         unit = goal.get('unit', '')
         value = _num(goal.get('value'), unit)
         _text(p, QRectF(29, 104, 167, 26), value, 18, color, True)
         target = goal.get('target')
-        test = '≥ ' if larger else '≤ '
+        test = {'max': '≥ ', 'min': '≤ '}.get(goal.get('direction'), '')
         label = '目标 ' + test + _num(target, unit) if target is not None else '未设目标'
-        _text(p, QRectF(197, 104, 138, 26), label, 13, _INK, align=Qt.AlignRight)
+        _text(p, QRectF(197, 104, 138, 26), label, 13, self.colors.ink, align=Qt.AlignRight)
         source = goal.get('source') or '基线'
         reference = source + ' ' + _num(goal['baseline'], unit) if goal.get('baseline') is not None else ''
         protocol = ' · '.join(filter(None, (_coordinate(goal), reference, goal.get('protocol'))))
-        _text(p, QRectF(29, 130, 306, 20), protocol or '在工作台选择主指标和评测条件', 11, _MUTED)
+        _text(p, QRectF(29, 130, 306, 20), protocol or '在工作台选择主指标和评测条件', 11, self.colors.muted)
         note = '暂停判断，请检查日志或连接' if state else goal.get('summary') or '点击编辑目标，添加基线'
-        _text(p, QRectF(29, 150, 306, 20), note, 12, _AMBER if state else _INK)
+        _text(p, QRectF(29, 150, 306, 20), note, 12, self.amber if state else self.colors.ink)
 
     def _plot(self, p, color):
         rect = self.bounds
@@ -295,21 +301,21 @@ class TrainingCard(QWidget):
         idx, _, y, _ = self.samples[i]
         low, high = self.limits
         info = f'最低 {_num(low, self.unit)}     最高 {_num(high, self.unit)}'
-        _text(p, QRectF(18, 218, 328, 20), info, 12, _MUTED)
+        _text(p, QRectF(18, 218, 328, 20), info, 12, self.colors.muted)
         note = '点击圆点查看详情   ·   金色含验证或测试'
         if not self.axis:
             note = '未记录 Epoch 或 Step，横轴使用记录序号'
-        _text(p, QRectF(18, 238, 328, 20), note, 11, _AMBER if not self.axis else _MUTED)
+        _text(p, QRectF(18, 238, 328, 20), note, 11, self.amber if not self.axis else self.colors.muted)
         for k in range(4):
             v = k / 3
             height = rect.bottom() - v * rect.height()
-            p.setPen(QPen(QColor('#444b63'), 1, Qt.DashLine))
+            p.setPen(QPen(QColor(self.colors.line), 1, Qt.DashLine))
             p.drawLine(QPointF(rect.left(), height), QPointF(rect.right(), height))
             if low != high:
                 label = f'{low * (1-v) + high * v:.3g}'
-                _text(p, QRectF(5, height-9, 59, 18), label, 11, _MUTED, align=Qt.AlignRight)
+                _text(p, QRectF(5, height-9, 59, 18), label, 11, self.colors.muted, align=Qt.AlignRight)
         if low == high:
-            _text(p, QRectF(5, rect.center().y()-9, 59, 18), f'{low:.3g}', 11, _MUTED, align=Qt.AlignRight)
+            _text(p, QRectF(5, rect.center().y()-9, 59, 18), f'{low:.3g}', 11, self.colors.muted, align=Qt.AlignRight)
         path = QPainterPath(self.points[0])
         for pt in self.points[1:]:
             path.lineTo(pt)
@@ -325,19 +331,19 @@ class TrainingCard(QWidget):
         p.fillPath(fill, gradient)
         p.strokePath(path, QPen(QColor(color), 1.7))
         selected = self.points[i]
-        p.setPen(QPen(QColor('#a7b1ca'), 1, Qt.DashLine))
+        p.setPen(QPen(QColor(self.colors.disabled), 1, Qt.DashLine))
         p.drawLine(QPointF(selected.x(), rect.top()), QPointF(selected.x(), rect.bottom()))
         for index, pt in enumerate(self.points):
             val = self.samples[index][3]
             radius = 4.5 if i == index else (3 if val else 2)
-            p.setPen(QColor('#212539'))
-            p.setBrush(QColor(_AMBER if val else color))
+            p.setPen(QColor(self.colors.card))
+            p.setBrush(QColor(self.amber if val else color))
             p.drawEllipse(pt, radius, radius)
         last = -100
         end = max(pt.x() for pt in self.points)
         for pt, sample in sorted(zip(self.points, self.samples), key=lambda item: item[0].x()):
             if pt.x() - last >= 68 and (pt.x() == end or end - pt.x() >= 68):
-                _text(p, QRectF(pt.x()-34, 381, 68, 18), sample[1], 11, _MUTED, align=Qt.AlignCenter)
+                _text(p, QRectF(pt.x()-34, 381, 68, 18), sample[1], 11, self.colors.muted, align=Qt.AlignCenter)
                 last = pt.x()
         at = _coordinate(self.job['records'][idx]) or f'记录 {idx+1}'
         _text(p, QRectF(18, 402, 244, 26), f'{at}   ·   {_num(y, self.unit)}', 13, color, True)

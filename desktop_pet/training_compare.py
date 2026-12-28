@@ -179,10 +179,10 @@ class CompareDialog(QDialog):
         heading = QLabel('实验对比')
         heading.setFont(menu_font(18, True))
         controls.addWidget(heading)
-        self.metric = QComboBox()
-        self.metric.setAccessibleName('指标与显示单位')
-        self.metric.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        controls.addWidget(self.metric, 1)
+        self.metric_combo = QComboBox()
+        self.metric_combo.setAccessibleName('指标与显示单位')
+        self.metric_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        controls.addWidget(self.metric_combo, 1)
         self.axis = QComboBox()
         self.axis.setAccessibleName('横坐标')
         self.axis.addItems(['Epoch', 'Step'])
@@ -199,7 +199,7 @@ class CompareDialog(QDialog):
         layout.addWidget(self.note)
         self.plot.hint.connect(self._hint)
         self.plot.selected.connect(self._record)
-        self.metric.currentIndexChanged.connect(self._choose_axis)
+        self.metric_combo.currentIndexChanged.connect(self._choose_axis)
         self.axis.currentIndexChanged.connect(self._draw)
         self.detail = self.snapshot = None
         self.set_jobs(jobs)
@@ -245,23 +245,23 @@ class CompareDialog(QDialog):
                 b.setCursor(Qt.PointingHandCursor)
                 b.toggled.connect(self._draw)
                 self.legend.addWidget(b, i//2, i%2)
-        old = self.metric.currentData()
-        self.metric.blockSignals(True)
-        self.metric.clear()
+        old = self.metric_combo.currentData()
+        self.metric_combo.blockSignals(True)
+        self.metric_combo.clear()
         for key in sorted(counts, key=lambda k: (-counts[k], k not in primary, k)):
             field, unit, scale = key
             suffix = unit or ('原值' if scale == 1 else f'×{scale}')
-            self.metric.addItem(f'{field}   ·   {suffix}   ·   {counts[key]} 项', key)
-        index = next((i for i in range(self.metric.count()) if self.metric.itemData(i) == old), -1)
-        self.metric.setCurrentIndex(max(0, index))
-        self.metric.blockSignals(False)
+            self.metric_combo.addItem(f'{field}   ·   {suffix}   ·   {counts[key]} 项', key)
+        index = next((i for i in range(self.metric_combo.count()) if self.metric_combo.itemData(i) == old), -1)
+        self.metric_combo.setCurrentIndex(max(0, index))
+        self.metric_combo.blockSignals(False)
         if index < 0:
             self._choose_axis()
         else:
             self._draw()
 
     def _choose_axis(self):
-        selected = self.metric.currentData()
+        selected = self.metric_combo.currentData()
         if selected:
             def score(axis):
                 coords = [{r[axis] for _, r in self.rows[k] if r.get(axis) is not None
@@ -276,7 +276,7 @@ class CompareDialog(QDialog):
         self._draw()
 
     def _draw(self):
-        selected = self.metric.currentData()
+        selected = self.metric_combo.currentData()
         metric, unit, _ = selected or ('', '', 1)
         axis = self.axis.currentText().lower()
         data = {}

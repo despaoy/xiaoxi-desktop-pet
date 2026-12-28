@@ -85,7 +85,7 @@ class TrainingPipeline(unittest.TestCase):
         self.assertTrue(j['goal']['met'])
         restored = Research(self.app)
         self.addCleanup(restored.close)
-        self.assertEqual(restored.path, self.path)
+        self.assertEqual(restored.jobs['log']['path'], self.path)
         self.assertEqual(restored.jobs['log']['config']['metric'], 'RMSE')
         self.service.execute('research.stop', {})
         self.assertEqual(self.app.store.get('research.sources'), [])
@@ -107,10 +107,52 @@ class TrainingPipeline(unittest.TestCase):
         self.assertEqual(len(j['records']), 180)
         j = self.append('Training finished\nEpoch 205/500 loss=1\n')
         self.assertEqual(j['records'][-1]['run'], 2)
-        self.assertEqual(j['log']['curves']['loss'], [1])
+        self.assertEqual([r['values']['loss'] for r in j['records'] if r['run'] == 2], [1])
         self.assertEqual(j['log']['percent'], 41)
         self.assertIsNone(j['log']['status'])
 
+    def test_notes_and_partial_json_do_not_change_progress(self):
+        j = self.watch('{"epoch":2,"loss":0.4,"note":"previous loss: 99 at epoch 99/100"}\n', metric='loss')
+        self.assertEqual(j['log']['metrics'], {'epoch':'2', 'loss':'0.4'})
+        self.assertNotIn('percent', j['log'])
+        j = self.append('{"epoch":3,"loss":0.03')
+        self.assertEqual(j['log']['metrics'], {'epoch':'2', 'loss':'0.4'})
+        self.assertEqual(j['goal']['value'], .4)
+        j = self.append('}\n')
+        self.assertEqual(j['log']['metrics'], {'epoch':'3', 'loss':'0.03'})
+        j = self.append('{"epoch":4,"loss":"NaN"}\n')
+        self.assertNotIn('loss', j['log']['metrics'])
+        self.assertIsNone(j['goal']['value'])
+        self.assertTrue(j['analysis']['anomaly'])
+
+    def test_empty_file_discards_best_and_deferred_report(self):
+        self.app.store.set('dnd', True)
+        self.watch('{"epoch":9,"acc":0.8}\n', metric='acc', target=.9)
+        j = self.append('{"epoch":10,"acc":0.91,"checkpoint":"old.pt"}\n')
+        self.assertEqual(j['analysis']['best']['checkpoint'], 'old.pt')
+        self.path.write_text('')
+        self.assertFalse(self.sample()['analysis']['best'])
+        self.app.store.set('dnd', False)
+        j = self.append('{"epoch":1,"acc":0.45}\n')
+        self.assertEqual(j['analysis']['best']['value'], .45)
+        self.assertFalse(j['analysis']['best']['checkpoint'])
+        self.app.notify.assert_not_called()
+
+    def test_structured_terminal_and_incomplete_followup(self):
+        j = self.watch('{"epoch":5,"loss":0.4,"status":"done"}\n', metric='loss')
+        self.assertEqual(j['log']['status'], 'done')
+        j = self.append('{"epoch":6,"loss":0.2')
+        self.assertEqual(j['log']['status'], 'done')
+        self.assertEqual(j['goal']['value'], .4)
+        j = self.append(',"status":"failed"}\n')
+        self.assertEqual(j['log']['status'], 'failed')
+        self.assertEqual(j['goal']['value'], .2)
+
+    def test_invalid_denominator_does_not_produce_eta(self):
+        j = self.watch('{"epoch":12,"total_epochs":3,"step":8,"total_steps":20}\n')
+        self.assertIn('error', j['log'])
+        self.assertNotIn('eta', j['log'])
+        self.assertNotIn('percent', j['log'])
 
     def test_quoted_failure_is_not_a_status_change(self):
         self.watch('{"step":10,"loss":0.3}\n')

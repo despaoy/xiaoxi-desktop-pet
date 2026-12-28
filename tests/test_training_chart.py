@@ -66,10 +66,10 @@ class TrainingChartTests(unittest.TestCase):
         w.set_job(dict(id='log', config={'scale': 100}, goal={'metric': 'acc', 'direction': 'max',
                        'value': 85, 'unit': '%', 'target': 90, 'epoch': 40, 'summary': '距目标 5 个百分点'},
                        keys=['acc', 'loss'], records=records))
-        self.assertEqual(w.metric, 'loss')
+        self.assertEqual(w.metric_key, 'loss')
         self.assertEqual(w.samples[-1][2], .55)
         w.next.click()
-        self.assertEqual(w.metric, 'acc')
+        self.assertEqual(w.metric_key, 'acc')
         self.assertEqual(w.samples, [(0, 40, 85, True)])
         self.assertEqual(w.unit, '%')
         w.latest.click()

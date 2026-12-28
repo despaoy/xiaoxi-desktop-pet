@@ -1,7 +1,6 @@
 """Headless presentation and Qt font metrics checks."""
 import ast
 import hashlib
-import math
 from pathlib import Path
 import unittest
 
@@ -13,7 +12,7 @@ except ImportError:
 from desktop_pet.action_usage import ELIGIBLE_IDS
 from desktop_pet.actions import CATEGORIES
 from desktop_pet.menu import menu_font, draw_menu_icon
-from desktop_pet.menu_style import display_scale, layout_width, shortcut_presentation, wrap_label
+from desktop_pet.menu_style import layout_width, shortcut_presentation, wrap_label
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -78,15 +77,6 @@ from desktop_pet.menu import ContextMenu
     def test_unknown_future_action_is_not_silently_renamed(self):
         title = '一个很长但包含重要含义的新动作'
         self.assertEqual(shortcut_presentation('plugin.future', title)[0], title)
-
-    def test_dpi_scaling_is_finite_bounded_and_handles_invalid_input(self):
-        for dpi, expected in ((96, 1), (120, 1.25), (144, 1.5), (192, 2), (0, .75), (-96, .75), (96000, 4)):
-            with self.subTest(dpi=dpi):
-                self.assertEqual(display_scale(dpi), expected)
-        for dpi in (None, 'invalid', float('nan'), float('inf'), -float('inf'), 10 ** 1000):
-            with self.subTest(dpi_type=type(dpi).__name__):
-                self.assertEqual(display_scale(dpi), 1)
-                self.assertTrue(math.isfinite(display_scale(dpi)))
 
     def test_metric_budget_includes_three_shortcuts_not_just_category(self):
         measure = lambda text: len(text) * 12

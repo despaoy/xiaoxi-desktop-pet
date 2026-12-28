@@ -6,7 +6,7 @@ import uuid
 import weakref
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRectF, QSettings, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QShortcut, QKeySequence, QIcon
+from PySide6.QtGui import QLinearGradient, QColor, QFont, QPainter, QPainterPath, QShortcut, QKeySequence, QIcon
 from PySide6.QtWidgets import (QApplication,QWidget,QHBoxLayout,QVBoxLayout,QScrollArea,
     QStackedWidget,QButtonGroup,QFrame,QLineEdit,QTextEdit,QPlainTextEdit,QComboBox,
     QAbstractSpinBox,QDialog,QDialogButtonBox,QListWidget,QListWidgetItem,
@@ -33,22 +33,23 @@ QPushButton[stepper="true"] { border:0; background:@soft; color:@accent; font-we
 QPushButton[stepper="true"]:hover { background:@selected; }
 QPushButton[stepper="true"]:disabled { color:@disabled; }
 QPushButton[timerTab="true"]:focus, QPushButton[stepper="true"]:focus { border:1px solid @accent; }
-QFrame#selection { background:@selected; border-radius:11px; }
+QFrame#selection { background:@selected; border-radius:10px; }
 QPushButton[chrome="true"] { background:transparent; border:1px solid transparent; color:@muted; padding:5px 8px; }
 QPushButton[chrome="true"]:hover { background:@selected; color:@accent; }
 QPushButton[chrome="true"]:focus { border-color:@accent; }
 QPushButton[metric="true"] { background:@card; color:@accent; padding:8px 2px; font-size:13px; font-weight:600; border-radius:12px; }
 QPushButton[metric="true"]:hover { background:@selected; border-color:@accent; }
-QFrame#studioBar { background:@line; border-radius:12px; }
-QPushButton[studio="true"] { border-radius:9px; padding:6px; background:transparent; border-color:transparent; }
+QFrame#studioBar { background:@strip; border-radius:12px; }
+QPushButton[studio="true"] { border-radius:9px; padding:6px; background:transparent; color:@muted; border-color:transparent; }
 QPushButton[studio="true"]:hover { background:@hover; }
-QPushButton[studio="true"]:checked { background:@primary; color:white; border-color:@primary; font-weight:600; }
+QPushButton[studio="true"]:checked { background:@card; color:@accent; border-color:@line; font-weight:600; }
 QPushButton[nav="true"]:hover:!checked { background:@soft; }
 QComboBox QAbstractItemView, QMenu { background:@card; selection-background-color:@selected; }
 QTableWidget::item { padding:3px; }
 QTableCornerButton::section { background:@soft; border:none; }
 QLabel[role="title"] { font-size:20px; font-weight:700; color:@ink; }
 QLabel[role="heading"] { font-size:22px; font-weight:600; color:@ink; }
+QLabel[role="error"] { font-size:12px; color:@danger; }
 QLabel[role="cardTitle"] { font-size:16px; font-weight:600; }
 QLabel[role="eyebrow"] { font-size:13px; color:@accent; font-weight:600; }
 QLabel[role="muted"] { font-size:12px; color:@muted; }
@@ -57,12 +58,12 @@ QLabel[role="hero"] { font-size:32px; font-weight:700; }
 QLabel[role="speech"] { font-size:16px; }
 QFrame#cozyCard { background:@card; border:1px solid @line; border-radius:16px; }
 QPushButton { background:@soft; border:1px solid @line; border-radius:10px; padding:7px 11px; }
-QPushButton:hover { background:@hover; border-color:@hover; }
-QPushButton:pressed { background:@selected; }
+QPushButton:hover { background:@hover; border-color:@line; }
+QPushButton:pressed { background:@selected; color:@accent; }
 QPushButton:focus { border:1px solid @accent; }
 QPushButton:disabled { color:@disabled; background:@soft; border-color:@line; }
 QPushButton[primary="true"] { color:white; background:@primary; border:1px solid @primary; font-weight:600; }
-QPushButton[primary="true"]:hover { background:@active; }
+QPushButton[primary="true"]:hover { background:@active; border-color:@active; }
 QPushButton[primary="true"]:disabled { background:@disabled; border-color:@disabled; }
 QPushButton[nav="true"] { text-align:left; padding:12px 10px; border:1px solid transparent; background:transparent; }
 QPushButton[nav="true"][compact="true"] { text-align:center; padding:4px; }
@@ -71,7 +72,7 @@ QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QDateTimeEd
 QDateTimeEdit QLineEdit, QSpinBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }
 QTimeEdit { min-height:26px; font-weight:600; color:@accent; }
 QTimeEdit::up-button, QTimeEdit::down-button { width:22px; }
-QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus,QTimeEdit:focus { border:2px solid @accent; }
+QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus,QTimeEdit:focus { border:1px solid @accent; }
 QComboBox::drop-down { border:0; width:26px; }
 QComboBox::down-arrow { image:url("UI_ROOT/expand.svg"); width:14px; height:14px; }
 QComboBox { padding-right:25px; }
@@ -87,6 +88,7 @@ QProgressBar::chunk { background:@accent; border-radius:5px; }
 QScrollArea { border:none; }
 QScrollBar:vertical { background:transparent; width:8px; margin:3px 0; }
 QScrollBar::handle:vertical { background:@line; border-radius:4px; min-height:28px; }
+QScrollBar::handle:vertical:hover { background:@disabled; }
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }
 QTableWidget,QListWidget { background:@card; border:1px solid @line; border-radius:10px; gridline-color:@line; }
@@ -101,11 +103,12 @@ def theme_style(dark):
     from desktop_pet.theme import DARK, LIGHT
     colors = (DARK if dark else LIGHT)._asdict()
     colors.update({
-        'selected': '#393562' if dark else '#eae8ff',
+        'selected': '#393562' if dark else '#ebe8fd',
+        'strip': '#1d2135' if dark else '#ebeef7',
         'field': '#191d30' if dark else '#fafbfe',
         'base': '#16192a' if dark else '#f5f7fd',
-        'primary': '#7058d3' if dark else '#6954d8',
-        'active': '#806ae3' if dark else '#5742c6',
+        'primary': '#7057cd' if dark else '#6752cb',
+        'active': '#775ed7' if dark else '#5742bb',
     })
     return re.sub(r'@(\w+)', lambda match: colors[match[1]], STYLE).replace('UI_ROOT', (BASE/'assets/ui').as_posix())
 
@@ -165,7 +168,13 @@ class HubWindow(QWidget):
         self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.stack=QStackedWidget();self.page_widgets={};self.scrolls={}
         for key,cls in [('home',HomePage),('focus',FocusPage),('interaction',InteractionPage),('shortcuts',ShortcutsPage),('usage',UsagePage),('settings',SettingsPage),('workbench',WorkbenchPage)]:
-            page=cls(self);page.setObjectName('pageContent');area=QScrollArea();area.setWidgetResizable(True);area.setWidget(page);area.setFrameShape(QFrame.Shape.NoFrame)
+            page = cls(self)
+            page.setObjectName('pageContent')
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setViewportMargins(0, 0, 5, 0)
+            area.setWidget(page)
+            area.setFrameShape(QFrame.Shape.NoFrame)
             self.page_widgets[key]=page;self.scrolls[key]=area;self.stack.addWidget(area)
         body.addWidget(self.stack,1);outer.addLayout(body,1)
         self.status=label('正在连接桌宠…','muted');self.status.setMinimumHeight(24)
@@ -218,6 +227,10 @@ class HubWindow(QWidget):
         aliases={'productivity':'focus','companion':'interaction','review':'usage'};page=aliases.get(page,page)
         if page not in self.page_widgets:return
         changed = self.stack.currentIndex() != self.page_names.index(page)
+        if changed and self.snapshot:
+            # Refresh on entry before the page becomes visible or starts its fade.
+            self.page_widgets[page].update_snapshot(self.snapshot)
+            self._lock_pending()
         self.stack.setCurrentIndex(self.page_names.index(page))
         self.nav_buttons[page].setChecked(True)
         self.position_marker(changed and self.isVisible())
@@ -226,8 +239,8 @@ class HubWindow(QWidget):
             effect = QGraphicsOpacityEffect(area)
             area.setGraphicsEffect(effect)
             transition = QPropertyAnimation(effect, b'opacity', effect)
-            transition.setDuration(210)
-            transition.setStartValue(.45)
+            transition.setDuration(155)
+            transition.setStartValue(.72)
             transition.setEndValue(1.)
             transition.setEasingCurve(QEasingCurve.Type.OutCubic)
             transition.finished.connect(lambda: QTimer.singleShot(0, effect, lambda: area.setGraphicsEffect(None)))
@@ -298,10 +311,13 @@ class HubWindow(QWidget):
             key,ref,callback,_,_=pending;self.pending_keys.pop(key,None);widget=ref() if ref else None
             if widget is not None and isValid(widget):widget.setEnabled(True)
         else:callback=None
-        if message.get('snapshot'):
-            self.apply_snapshot(message['snapshot'])
         if pending and key.startswith('window.editing' + '\0') and message.get('ok'):
             return
+        if 'snapshot' in message:
+            self.apply_snapshot(message['snapshot'])
+        elif not message.get('ok') and self.snapshot:
+            # Only a failed command should restore old checkbox values.
+            self._render_current()
         if not message.get('ok',False):
             error=str(message.get('error') or '操作没有完成，请重试。');self.toast(error,True)
             if widget is not None and isValid(widget) and isinstance(widget.window(),QDialog):
@@ -311,13 +327,23 @@ class HubWindow(QWidget):
                 notice.setText(error)
         else:
             result=message.get('result')
-            if isinstance(result,str) and result:self.toast(result)
-            elif pending and not pending[0].startswith(('window.editing', 'research.preview')):self.toast('已更新。')
+            if not self.snapshot_failed:
+                if isinstance(result, str) and result:
+                    self.toast(result)
+                elif pending and not key.startswith('research.preview'):
+                    self.toast('已更新。')
             if callback:
                 try:callback(result)
                 except RuntimeError:pass  # The user may already have dismissed the form.
-        # Reapply state-dependent disabled buttons after releasing request lock.
-        for page in self.page_widgets.values():page.update_snapshot(self.snapshot)
+
+    def _render_current(self):
+        page = self.page_names[self.stack.currentIndex()]
+        self.page_widgets[page].update_snapshot(self.snapshot)
+        # A research editor may remain open during programmatic navigation.
+        bench = self.page_widgets['workbench']
+        panel = bench.panels['research']
+        if panel._editors and (page != 'workbench' or bench.key != 'research'):
+            panel.update_snapshot(self.snapshot)
         self._lock_pending()
 
     def apply_snapshot(self,snapshot):
@@ -326,9 +352,14 @@ class HubWindow(QWidget):
         if self.snapshot_failed:
             self.snapshot_failed = False
             self.toast('数据读取已恢复。')
-        self.snapshot=snapshot;self.stack.setEnabled(True)
-        for page in self.page_widgets.values():page.update_snapshot(snapshot)
-        self._lock_pending()
+        previous, self.snapshot = self.snapshot, snapshot
+        self.stack.setEnabled(True)
+        # Both countdown controls share revisions, but hidden pages need no tick.
+        if any(previous.get(k) != snapshot.get(k) for k in ('timer_revision', 'timer_options')):
+            for key in ('home', 'focus'):
+                if self.stack.currentWidget() != self.scrolls[key]:
+                    self.page_widgets[key].countdown.update_snapshot(snapshot)
+        self._render_current()
         if self.status.text()=='正在连接桌宠…':self.toast('小汐已连接')
 
     def _lock_pending(self):
@@ -337,7 +368,12 @@ class HubWindow(QWidget):
             if widget is not None and isValid(widget):widget.setEnabled(False)
 
     def toast(self,text,error=False):
-        self.status.setText(('提示：' if error else '')+str(text));self.status.setStyleSheet('color:#ae5f76;' if error else '')
+        self.status.setText(('提示：' if error else '') + str(text))
+        role = 'error' if error else 'muted'
+        if self.status.property('role') != role:
+            self.status.setProperty('role', role)
+            self.status.style().unpolish(self.status)
+            self.status.style().polish(self.status)
 
     def check_pending(self):
         now=time.monotonic()
@@ -500,7 +536,11 @@ class HubWindow(QWidget):
         p.setClipPath(frame)
         p.fillPath(frame,QColor('#16192a' if self.dark else '#f5f7fd'))
         rail = self.sidebar.width() + 32
-        p.fillRect(8,8,rail-8,self.height()-16,QColor('#1e2235' if self.dark else '#ffffff'))
+        background = QLinearGradient(0, 8, 0, self.height() - 8)
+        background.setColorAt(0, QColor('#23263e' if self.dark else '#f4f2ff'))
+        background.setColorAt(.52, QColor('#1e2235' if self.dark else '#ffffff'))
+        background.setColorAt(1, QColor('#1c2033' if self.dark else '#fafafe'))
+        p.fillRect(8, 8, rail - 8, self.height() - 16, background)
         p.setPen(QColor('#353b52' if self.dark else '#e4e7f1'))
         p.drawLine(rail,8,rail,self.height()-8)
         p.setClipping(False)

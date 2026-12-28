@@ -51,7 +51,7 @@ class WorkbenchTests(unittest.TestCase):
         panel.boxes['wave'].click()
         t.flush()
         self.assertIn('wave', self.plugin.motion.weights)
-        panel.event.setCurrentIndex(panel.event.findData('codex_done'))
+        panel.event_combo.setCurrentIndex(panel.event_combo.findData('codex_done'))
         panel.bind(panel.action.findData('think'))
         t.flush()
         panel.preview.click()

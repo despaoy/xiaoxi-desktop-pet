@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
 from PySide6.QtTest import QTest
@@ -86,6 +86,24 @@ class DockTests(TestCase):
         self.assertFalse(d.card.isVisible())
         d.sync([], True)
         self.assertFalse(d.isVisible())
+
+    def test_theme_and_reorder_reuse_widgets_and_selection(self):
+        from desktop_pet.theme import DARK, LIGHT
+        d = self.dock
+        d.choose('log')
+        row, card = d.rows['log'], d.card
+        card.set_job = Mock(wraps=card.set_job)
+        for colors in (LIGHT, DARK):
+            with patch('desktop_pet.training_dock.menu_palette', return_value=colors):
+                d.sync(self.jobs[::-1], True)
+                self.assertIs(d.rows['log'], row)
+                self.assertIs(d.card, card)
+                self.assertEqual(card.colors, colors)
+                self.assertEqual(d.selected, 'log')
+                self.qt.processEvents()
+                self.assertFalse(d.grab().isNull())
+                self.assertFalse(card.grab().isNull())
+        card.set_job.assert_not_called()
 
     def test_drag_collapse_and_restore(self):
         d = self.dock

@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import Condition
 from time import perf_counter
 
-from PySide6.QtCore import QBuffer, QIODevice, QRectF, QThread, Qt, QVariantAnimation, Signal, Slot
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, QThread, QVariantAnimation, Signal, Slot
 from PySide6.QtGui import QImageReader, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 

@@ -1,9 +1,15 @@
-"""Read-only GPU and training progress cards."""
+"""Training and GPU overview with on-demand connection and reporting controls."""
 from PySide6.QtCore import QPointF, Qt, QTime
 from PySide6.QtGui import QPainter, QPen, QPolygonF, QColor
-from PySide6.QtWidgets import QCheckBox, QLineEdit, QSizePolicy, QFileDialog, QVBoxLayout, QWidget, QSpinBox, QTimeEdit
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QLineEdit, QProgressBar, QSizePolicy,
+                               QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
 from .productivity import Editor
 from .common import Card, button, label, row, duration, set_checked
+
+
+def attention_count(jobs):
+    return sum(bool(j['log'].get('error') or j['log'].get('stale') or j['log'].get('status') == 'failed'
+                    or j.get('analysis', {}).get('anomaly')) for j in jobs)
 
 
 def _unit(value, unit):
@@ -93,7 +99,8 @@ class ReportSettings(Editor):
 
 class JobCard(Card):
     def __init__(self, panel):
-        super().__init__()
+        super().__init__(margins=(17, 12, 17, 12), spacing=7)
+        self.key = None
         owner = panel.owner
         self.edit = button('实验设置', 'settings')
         self.edit.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -107,8 +114,18 @@ class JobCard(Card):
         self.stop.clicked.connect(lambda: owner.dispatch('research.stop', {'id': self.key}, self.stop))
         self.metrics = label()
         self.status = label('', 'muted')
+        self.percent = label('', 'eyebrow', False)
+        self.percent.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(9)
+        self.progress.setAccessibleName('任务进度')
+        self.more = button('详情')
+        self.more.setCheckable(True)
+        self.more.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.remote = label()
-        self.layout.addWidget(row(self.file, self.edit, self.stop))
+        self.layout.addWidget(row(self.file, self.percent, self.edit, self.more))
+        self.layout.addWidget(self.progress)
         self.layout.addWidget(self.goal)
         self.best = label('', 'muted')
         self.warning = label('', 'error')
@@ -116,27 +133,28 @@ class JobCard(Card):
         self.copy_best = button('复制权重路径', 'folder')
         self.copy_best.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.copy_best.clicked.connect(lambda: owner.dispatch('research.copy_best', {'id': self.key}, self.copy_best))
-        self.best_row = row(self.best, self.copy_best)
-        self.layout.addWidget(self.best_row)
+
         self.layout.addWidget(self.warning)
         self.layout.addWidget(self.status)
-        self.layout.addWidget(self.remote)
-        self.layout.addWidget(self.metrics)
-        self.charts = {}
-        for key in ('loss', 'acc'):
-            title, chart = label('', 'muted'), Trend()
-            self.charts[key] = (title, chart)
-            self.layout.addWidget(title)
-            self.layout.addWidget(chart)
+        self.details = QWidget()
+        detail_layout = QVBoxLayout(self.details)
+        detail_layout.setContentsMargins(0, 2, 0, 0)
+        for control in (self.metrics, self.best, self.remote, row(self.copy_best, self.stop)):
+            detail_layout.addWidget(control)
+        self.layout.addWidget(self.details)
+        self.details.hide()
+        self.more.toggled.connect(self.details.setVisible)
 
     def display(self, job):
-        self.key = job['id']
+        if self.key != job['id']:
+            self.more.setChecked(False)
+            self.key = job['id']
         self.stop.setEnabled(not self.owner.is_pending(self.stop))
         origin = job.get('remote') or ('推送' if job.get('push') else '本地')
         cfg = job.get('config', {})
         title = cfg.get('name') or job['filename']
-        self.file.setText(f"{origin}  ·  {title}")
-        self.file.setToolTip(job['filename'])
+        self.file.setText(title)
+        self.file.setToolTip(title + '\n' + job['filename'])
         goal = job.get('goal', {})
         metric = goal.get('metric', '')
         if goal.get('value') is not None:
@@ -151,7 +169,7 @@ class JobCard(Card):
         self.goal.setVisible(bool(self.goal.text()))
         analysis = job.get('analysis', {})
         best = analysis.get('best', {})
-        self.best_row.setVisible(bool(best))
+        self.best.setVisible(bool(best))
         self.copy_best.setVisible(bool(best.get('saved')))
         if best:
             info = [f"最佳  {best['value']:.7g}{goal.get('unit','')}"]
@@ -172,21 +190,25 @@ class JobCard(Card):
         parts = [f'{k.title()}  {values[k]}' for k in ('epoch', 'step', 'iter', 'loss', 'acc') if k in values]
         self.metrics.setText('     '.join(parts) or '等待训练指标')
         self.metrics.setVisible(not log.get('error'))
-        state = {'done': '检测到完成标记', 'failed': '检测到失败标记'}.get(log.get('status'), '监视中')
+        state = {'done': '已完成', 'failed': '失败'}.get(log.get('status'), '监视中')
         if log.get('stale'):
             state = f"{log['age']//60} 分钟未更新"
-        details = [state, log.get('time', '')]
-        if 'percent' in log:
-            details.append(f"{log['percent']}%")
+        valid = 'percent' in log and not log.get('error')
+        self.progress.setVisible(valid)
+        self.percent.setVisible(valid)
+        if valid:
+            self.progress.setValue(log['percent'])
+            self.percent.setText(f"{log['percent']}%")
+        details = [origin, state]
+        for key, caption in (('epoch', 'Epoch'), ('step', 'Step'), ('iter', 'Iter')):
+            if key in values:
+                details.append(f'{caption} {values[key]}')
+                break
         if 'eta' in log:
-            details.append('预计剩余 ' + duration(log['eta']))
-        self.status.setText(log.get('error') or '  ·  '.join(filter(None, details)))
-        for key, (title, chart) in self.charts.items():
-            series = log.get('curves', {}).get(key, [])
-            title.setVisible(len(series) > 1)
-            if len(series) > 1:
-                title.setText(f"{key.title()}   {series[0]:.4g}   →   {series[-1]:.4g}")
-            chart.show_values(series, key.title())
+            details.append('剩余 ' + duration(log['eta']))
+        elif log.get('time'):
+            details.append(log['time'])
+        self.status.setText(log.get('error') or '   ·   '.join(details))
 
 
 class ResearchPanel(QWidget):
@@ -208,7 +230,14 @@ class ResearchPanel(QWidget):
         for item in (self.enabled, self.values, self.chart, self.stamp):
             gpu.layout.addWidget(item)
 
-        training = Card('实验与任务')
+        self.count = label('', 'cardTitle')
+        self.count.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.add = button('接入任务', 'folder', True)
+        self.add.setCheckable(True)
+        training = Card(spacing=8)
+        self.add.toggled.connect(training.setVisible)
+        training.hide()
+        self._initial = True
         self.options = {}
         self.compare = button('曲线对比', 'chart')
         self.compare.clicked.connect(lambda: owner.dispatch('research.compare', {}, self.compare))
@@ -216,17 +245,18 @@ class ResearchPanel(QWidget):
         self.report.clicked.connect(lambda: ReportSettings(self).open())
         self.patch = button('生成日志补丁')
         self.patch.clicked.connect(self._patch)
-        training.layout.addWidget(row(self.compare, self.report, self.patch))
+        for control in (self.add, self.compare, self.report):
+            control.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        layout.addWidget(row(self.count, self.compare, self.report, self.add))
         self.digest = label('', 'muted')
-        training.layout.addWidget(self.digest)
-        self.choose = button('添加日志', 'folder', True)
+        layout.addWidget(self.digest)
+        self.choose = button('本地日志', 'folder')
         self.choose.clicked.connect(self._choose)
         remote = button('远程 SSH', 'chart')
         remote.setCheckable(True)
         self.desktop = QCheckBox('在桌面显示训练进度，悬停查看曲线')
         self.desktop.toggled.connect(lambda v: owner.dispatch('research.desktop', {'enabled': v}, self.desktop))
-        training.layout.addWidget(self.desktop)
-        training.layout.addWidget(row(self.choose, remote))
+        training.layout.addWidget(row(self.choose, remote, self.patch))
         self.alias = QLineEdit()
         self.alias.setPlaceholderText('SSH 配置中的 Host 别名')
         self.path = QLineEdit()
@@ -239,7 +269,7 @@ class ResearchPanel(QWidget):
             remote.toggled.connect(item.setVisible)
             training.layout.addWidget(item)
         training.layout.addWidget(label(
-            '最多同时监视 4 个实验。支持文本、JSON、JSONL、CSV、TSV 和 TensorBoard。添加后可在「实验设置 → DeepSeek 接入」粘贴代码自动识别。', 'muted'))
+            '支持文本、表格、JSON(L) 和 TensorBoard。添加后可在「实验设置」用 DeepSeek 识别指标。', 'muted'))
         self.listen = QCheckBox('本机接收 Python / HTTP 任务')
         self.listen.toggled.connect(lambda v: owner.dispatch('research.listen', {'enabled': v}, self.listen))
         self.copy_token = button('复制令牌')
@@ -249,8 +279,8 @@ class ResearchPanel(QWidget):
         self.guide.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         training.layout.addWidget(self.guide)
         layout.addWidget(training)
+        layout.addWidget(self.desktop)
         self.cards = [JobCard(self) for _ in range(4)]
-        self.stop, self.metrics = self.cards[0].stop, self.cards[0].metrics
         for card in self.cards:
             card.hide()
             layout.addWidget(card)
@@ -307,8 +337,11 @@ class ResearchPanel(QWidget):
         self.stamp.setText(f"首卡负载  ·  {gpu.get('time', '')} 更新  ·  每 5 秒采样")
         self.chart.show_values(gpu.get('history', []), '首卡负载')
         jobs = data.get('jobs', [])
-        if not jobs and data.get('watching'):
-            jobs = [dict(id='log', filename=data.get('filename', ''), log=data['log'])]
+        if self._initial and 'research' in s:
+            self.add.setChecked(not jobs)
+            self._initial = False
+        alerts = attention_count(jobs)
+        self.count.setText(f'任务  {len(jobs)} / 4' + (f'    {alerts} 项需关注' if alerts else ''))
         self.jobs = {job['id']: job for job in jobs}
         for editor in self._editors[:]:
             if editor.job_id not in self.jobs:
@@ -317,5 +350,7 @@ class ResearchPanel(QWidget):
                 editor.refresh_keys(self.jobs[editor.job_id])
         for i, card in enumerate(self.cards):
             card.setVisible(i < len(jobs))
-            if i < len(jobs):
+            if i >= len(jobs):
+                card.key = None
+            else:
                 card.display(jobs[i])

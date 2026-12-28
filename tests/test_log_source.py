@@ -57,6 +57,14 @@ class LogSourceTests(unittest.TestCase):
         path.write_bytes(b'c'*9000+b'\n')
         self.assertIn('error', source.sample(path))
 
+    def test_rewrite_with_same_suffix_is_not_an_append(self):
+        path = self.base / 'results.log'
+        repeated = b'2,0.4\n' * 60
+        path.write_bytes(b'epoch,loss\n' + repeated)
+        previous = source.sample(path)
+        path.write_bytes(b'epoch,miou\n' + repeated + b'5,0.9\n')
+        self.assertEqual(source.sample(path, '', previous)['data'], path.read_bytes())
+
     def test_partial_unicode_and_large_append(self):
         path = self.base / 'metrics.jsonl'
         content = '{"epoch":10,"备注":"完成"}\n'.encode()
@@ -105,6 +113,15 @@ class LogSourceTests(unittest.TestCase):
             path.write_bytes(b'step\taccuracy\n' + b'5\t91\n'*18000)
             request.return_value = self.probe(path, second)
             self.assertEqual(source.sample('/run.tsv', 'lab', second)['data'], path.read_bytes()[-65536:])
+
+    @patch.object(remote, 'validate_remote')
+    def test_remote_table_without_csv_suffix(self, validate):
+        path = self.base / 'train.out'
+        path.write_bytes(b'epoch;score\n' + b'1;0.82\n' * 12000)
+        with patch.object(remote, '_sample', return_value=self.probe(path)):
+            result = source.sample('/train.out', 'lab')
+        self.assertEqual(result['header'], 'epoch;score')
+        self.assertEqual(result['data'], path.read_bytes()[-remote.WINDOW:])
 
     @patch.object(remote, 'validate_remote')
     def test_bad_packet(self, validate):

@@ -4,7 +4,7 @@ import logging
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSettings, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
@@ -34,6 +34,18 @@ def menu_font(size=13, bold=False):
     font.setPixelSize(size)
     font.setBold(bold)
     return font
+
+
+def reveal(win, smooth):
+    # Window opacity keeps hit regions and text at their final native resolution.
+    win.fade = QPropertyAnimation(win, b'windowOpacity', win)
+    if smooth:
+        win.fade.setDuration(115)
+        win.fade.setEasingCurve(QEasingCurve.OutCubic)
+        win.fade.setStartValue(.68)
+        win.fade.setEndValue(1.)
+        win.fade.start()
+    win.show()
 
 
 def clamp_position(x, y, width, height, screen_w, screen_h):
@@ -167,10 +179,11 @@ def label(text, color, size=13, bold=False):
 
 class Button(QAbstractButton):
     def __init__(self, menu, title, icon, callback, *, tile=False, category=None, danger=False,
-                 enabled=True, flyout=False):
+                 enabled=True, flyout=False, flat=False):
         super().__init__()
         self.menu, self.category = menu, category
         self.tile, self.danger, self.flyout = tile, danger, flyout
+        self.flat = flat
         self.symbol = icon
         self.setText(title)
         self.setFont(menu_font(12 if tile else 13))
@@ -207,13 +220,17 @@ class Button(QAbstractButton):
         active = (self.hasFocus() or self.underMouse() or self is self.menu.active_anchor) and self.isEnabled()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        if active or self.tile:
+        if active or (self.tile and not self.flat):
             fill = (colors.warning if self.danger else colors.hover) if active else colors.soft
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(fill))
             painter.drawRoundedRect(self.rect(), 8, 8)
-        ink = colors.danger if self.danger else colors.accent if active else colors.ink
-        accent = colors.danger if self.danger else colors.accent
+        ink = colors.accent if active else colors.ink
+        accent = colors.accent
+        if self.danger:
+            ink = accent = colors.danger if active else colors.muted
+        if self.isDown():
+            painter.translate(0, 1)
         if not self.isEnabled():
             ink = accent = colors.disabled
         size = 16 if self.tile else 18
@@ -304,11 +321,7 @@ class Card(QWidget):
         self.setFixedWidth(width)
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(inset, inset, inset, inset)
-        self.body.setSpacing(5)
-        self.fade = QPropertyAnimation(self, b'windowOpacity', self)
-        self.fade.setDuration(64)
-        self.fade.setStartValue(.7)
-        self.fade.setEndValue(1.)
+        self.body.setSpacing(4)
         self.placement_area = bounds(app.root.screen().availableGeometry())
         self.placement_obstacles = []
         self.rows = []
@@ -355,9 +368,7 @@ class Card(QWidget):
                                   right-left, bottom-top, obstacles)
         self.move(dx + left, dy + top)
         self.setAttribute(Qt.WA_ShowWithoutActivating, not focus)
-        if self.app.store.get('pet.smooth', True):
-            self.fade.start()
-        self.show()
+        reveal(self, self.app.store.get('pet.smooth', True))
         if focus:
             self.activateWindow()
             self.setFocus()
@@ -394,7 +405,7 @@ class Submenu(Card):
         self.menu = menu
         self.placement_area = menu.placement_area
         self.placement_obstacles = menu.placement_obstacles + [bounds(menu.frameGeometry())]
-        header = label(CATEGORIES[category][0], self.colors.ink, bold=True)
+        header = label(CATEGORIES[category][0], self.colors.muted, 12, True)
         header.setContentsMargins(8, 4, 0, 2)
         self.body.addWidget(header)
         if category == 'productivity':
@@ -410,6 +421,9 @@ class Submenu(Card):
             self.add_rows(rows)
         else:
             self.body.addWidget(label('此分类没有可用操作', self.colors.muted))
+
+    def enterEvent(self, event):
+        self.menu.cancel_pending()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Left:
@@ -509,7 +523,8 @@ class ContextMenu(Card):
         status = '免打扰' if self.app.store.get('dnd', False) else '专注中' if getattr(self.app, 'focused', False) else '小汐'
         header.addWidget(label(status, self.colors.ink, bold=True), 1)
         for title, icon, args in [('小屋', 'home', ()), ('工作台', 'chart', ('workbench',))]:
-            button = Button(self, title, icon, lambda checked=False, a=args: self.run(self.app.show_hub, *a), tile=True)
+            button = Button(self, title, icon, lambda checked=False, a=args: self.run(self.app.show_hub, *a),
+                            tile=True, flat=True)
             button.setFixedWidth(button.fontMetrics().horizontalAdvance(title) + 34)
             header.addWidget(button)
         plugins = getattr(getattr(self.app, 'plugins', None), 'plugins', {})
@@ -535,11 +550,18 @@ class ContextMenu(Card):
 
     def schedule_submenu(self, anchor):
         if anchor is not self.active_anchor:
-            self.close_submenu()
+            # Keep the old flyout usable during a diagonal pointer crossing.
             self.pending = anchor
-            self.hover.start(155)
+            self.hover.start(180 if self.flyout else 130)
+        else:
+            self.cancel_pending()
+
+    def cancel_pending(self):
+        self.hover.stop()
+        self.pending = None
 
     def open_submenu(self, anchor, focus=False):
+        self.cancel_pending()
         if anchor is None:
             return
         if self.active_anchor is not anchor:
@@ -558,8 +580,7 @@ class ContextMenu(Card):
             next((r for r in self.flyout.rows if r.isEnabled()), self.flyout).setFocus()
 
     def close_submenu(self):
-        self.hover.stop()
-        self.pending = None
+        self.cancel_pending()
         if self.flyout:
             flyout, self.flyout = self.flyout, None
             self.active_anchor.update()

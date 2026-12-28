@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from desktop_pet.core.storage import Store
-from desktop_pet.services.research import Research, progress
+from desktop_pet.services.research import Research, _estimate
 from desktop_pet.services.task_ingress import Ingress
 from sdk.xiaoxi import Tracker
 
@@ -88,7 +88,10 @@ class ResearchIntegration(unittest.TestCase):
     def test_recent_pace(self):
         previous = {}
         for n,stamp in [(1,100),(2,120),(3,130)]:
-            previous = progress(f'Epoch {n}/10'.encode(),previous,1,n,stamp*10**9)
+            log = dict(metrics={'epoch':f'{n}/10'}, timestamp=stamp)
+            _estimate(log, previous)
+            previous = log
         self.assertEqual(previous['eta'], 98)
-        reset = progress(b'Epoch 1/10',previous,1,4,140*10**9)
+        reset = dict(metrics={'epoch':'1/10'}, timestamp=140)
+        _estimate(reset, previous)
         self.assertNotIn('eta', reset)

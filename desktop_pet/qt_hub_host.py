@@ -205,7 +205,7 @@ class QtHubHost:
         self.app.qt_hub_editing = False
         self.send({'event': 'hide'})
 
-    def refresh(self, force=False):
+    def refresh(self, force=False, response=None):
         if not self.ready or not self.visible or self.minimized:
             return
         now = time.monotonic()
@@ -215,8 +215,11 @@ class QtHubHost:
         self.last_snapshot = now
         try:
             snapshot = self.backend.snapshot()
-            if self.send({'event': 'snapshot', 'snapshot': snapshot}):
+            # Keep the deduplication cache small. Only the outgoing packet carries state.
+            packet = dict(response or {'event': 'snapshot'}, snapshot=snapshot)
+            if self.send(packet):
                 self.snapshot_failed = False
+                return True
         except Exception as exc:
             if not self.snapshot_failed:
                 self.snapshot_failed = True
@@ -268,9 +271,8 @@ class QtHubHost:
         self.replies[request_id] = response
         while len(self.replies) > 256:
             self.replies.popitem(last=False)
-        self.send(response)
-        if message.get('action') != 'window.editing':
-            self.refresh(force=True)
+        if message.get('action') == 'window.editing' or not self.refresh(force=True, response=response):
+            self.send(response)
 
     def poll(self):
         self.job = None

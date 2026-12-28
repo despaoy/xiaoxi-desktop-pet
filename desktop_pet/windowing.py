@@ -1,8 +1,6 @@
-"""Windows identity, DPI and native window bounds shared by Tk and Qt."""
+"""Windows identity, DPI and desktop geometry."""
 import ctypes
 import os
-from pathlib import Path
-import sys
 
 APP_ID = 'XiaoXi.DesktopCompanion'
 
@@ -40,32 +38,8 @@ def bubble_position(pet, area, width, height, gap=3):
     return x, y, below
 
 
-def native_window_bounds(hwnd):
-    """Physical window and monitor work rectangles, shared by Qt and Tk."""
-    if os.name != 'nt' or not hwnd:
-        return None
-    from ctypes import wintypes
-    class MonitorInfo(ctypes.Structure):
-        _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
-                    ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
-    user = ctypes.windll.user32
-    user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-    user.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
-    user.MonitorFromWindow.restype = wintypes.HANDLE
-    user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
-    rect = wintypes.RECT()
-    if not user.GetWindowRect(int(hwnd), ctypes.byref(rect)):
-        return None
-    monitor = MonitorInfo()
-    monitor.size = ctypes.sizeof(monitor)
-    if not user.GetMonitorInfoW(user.MonitorFromWindow(int(hwnd), 2), ctypes.byref(monitor)):
-        return None
-    pack = lambda r: (r.left, r.top, r.right, r.bottom)
-    return pack(rect), pack(monitor.work)
-
-
 def initialize():
-    """Run before creating a Tk root or QApplication."""
+    """Run before creating QApplication."""
     if os.name != 'nt':
         return
     try:
@@ -79,8 +53,3 @@ def initialize():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
-
-
-def asset(name):
-    root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
-    return root / 'assets' / 'ui' / name

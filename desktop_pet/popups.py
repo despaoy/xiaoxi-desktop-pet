@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import platform_win
-from .menu import menu_palette, popup_anchor
+from .menu import menu_font, menu_palette, popup_anchor, reveal
 from .navigation import apply_dnd
 from .ui import safe
 from .windowing import bubble_position
@@ -45,8 +45,11 @@ def _dialog(parent, title, *, floating=False):
     win.setAttribute(Qt.WA_DeleteOnClose)
     win.setWindowTitle(title)
     p = win.colors = menu_palette()
+    if floating:
+        win.setFont(menu_font())
+        win.setAttribute(Qt.WA_TranslucentBackground)
     win.setStyleSheet(f"""
-        QDialog {{background: {p.card}}}
+        QDialog {{background: {'transparent' if floating else p.card}}}
         QLabel {{color: {p.ink}}}
         QPlainTextEdit {{background: {p.soft}; color: {p.ink}; border: 1px solid {p.line};
                          border-radius: 8px; padding: 6px}}
@@ -54,8 +57,8 @@ def _dialog(parent, title, *, floating=False):
         QPushButton:hover {{background: {p.hover}}}
     """)
     layout = QVBoxLayout(win)
-    layout.setContentsMargins(16, 14, 16, 14)
-    layout.setSpacing(10)
+    layout.setContentsMargins(14, 10, 14, 12)
+    layout.setSpacing(7)
     return win
 
 
@@ -69,11 +72,9 @@ class _Usage(QDialog):
         self.text = '统计读取失败' if minutes is None else f'已用 {minutes} 分钟'
         self.setAccessibleName(self.text)
         self.setCursor(Qt.PointingHandCursor)
-        font = self.font()
-        font.setPointSize(11)
-        self.setFont(font)
+        self.setFont(menu_font(13, True))
         metrics = self.fontMetrics()
-        pad = max(10, metrics.height() // 2)
+        pad = max(8, metrics.height() // 2)
         self.setFixedSize(metrics.horizontalAdvance(self.text) + 4 * pad, metrics.height() + 3 * pad)
         x, y, below = bubble_position(pet, area, self.width(), self.height())
         self.move(x, y)
@@ -95,7 +96,7 @@ class _Usage(QDialog):
             painter.setBrush(QColor(self.colors.card))
             painter.setPen(QColor(self.colors.line))
             painter.drawPath(self.path)
-            painter.setPen(QColor(self.colors.ink))
+            painter.setPen(QColor(self.colors.accent))
             painter.drawText(self.card, Qt.AlignCenter, self.text)
 
     def mouseReleaseEvent(self, event):
@@ -107,13 +108,14 @@ class _Usage(QDialog):
             self.reject()
 
 
-def _float(win):
+def _float(win, smooth):
     win.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
                        Qt.WindowDoesNotAcceptFocus)
     win.setAttribute(Qt.WA_TranslucentBackground)
     win.setAttribute(Qt.WA_ShowWithoutActivating)
     win.setAttribute(Qt.WA_DeleteOnClose)
-    win.show()
+    reveal(win, smooth)
+    win.finished.connect(win.fade.stop)
 
 
 class PopupMixin:
@@ -200,7 +202,7 @@ class PopupMixin:
             minutes = None
         self.tooltip = _Usage(self.root, minutes, *popup_anchor(self), hover=True)
         self.tooltip.finished.connect(self._tooltip_finished)
-        _float(self.tooltip)
+        _float(self.tooltip, self.store.get('pet.smooth', True))
 
     def _tooltip_finished(self, accepted):
         self.tooltip = None
@@ -278,29 +280,48 @@ class PopupMixin:
         timer = QTimer(win, singleShot=True)
         timer.timeout.connect(win.reject)
         timer.start(6500 if match or title == '小汐' else 20000)
-        _float(win)
+        _float(win, self.store.get('pet.smooth', True))
 
 
 def _notification(parent, title, body, actions, pet, area):
     win = _dialog(parent, title, floating=True)
     layout = win.layout()
-    layout.addWidget(_label(title, 'font-size: 16px; font-weight: bold'))
-    if len(body) > 180 or body.count('\n') >= 6:
-        layout.addWidget(QPlainTextEdit(body, readOnly=True))
+    header = QHBoxLayout()
+    layout.addLayout(header)
+    heading = _label(title, f'color:{win.colors.accent}')
+    heading.setFont(menu_font(14, True))
+    header.addWidget(heading, 1)
+    width_limit = min(300, area[2] - area[0])
+    measure = win.fontMetrics().horizontalAdvance
+    measured = max((measure(line) for line in body.splitlines()), default=0) if len(body) <= 180 else width_limit
+    if (len(body) > 180 or body.count('\n') >= 6 or
+            any(measure(token) > width_limit - 32 for token in re.findall(r'[!-~]+', body))):
+        content = QPlainTextEdit(body, readOnly=True)
+        content.setMinimumHeight(65)
     else:
-        layout.addWidget(_label(body))
-    row = QHBoxLayout()
-    layout.addLayout(row)
-    for index, (label, _) in enumerate(actions or (), start=1):
-        button = QPushButton(label)
-        button.clicked.connect(lambda checked=False, code=index: win.done(code))
-        row.addWidget(button)
-    row.addStretch()
-    close = QPushButton('关闭')
+        content = _label(body)
+    layout.addWidget(content)
+    if actions:
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        for index, (caption, _) in enumerate(actions, start=1):
+            button = QPushButton(caption)
+            button.clicked.connect(lambda checked=False, code=index: win.done(code))
+            row.addWidget(button)
+        row.addStretch()
+    close = QPushButton('×')
+    close.setFixedSize(24, 24)
+    close.setAccessibleName('关闭')
+    close.setCursor(Qt.PointingHandCursor)
+    close.setStyleSheet(f"""
+        QPushButton {{background:transparent;color:{win.colors.muted};font-size:17px;padding:0}}
+        QPushButton:hover {{background:{win.colors.hover};color:{win.colors.ink}}}
+    """)
     close.clicked.connect(win.reject)
-    row.addWidget(close)
-    width = min(area[2] - area[0], max(320, layout.minimumSize().width()))
-    height = min(area[3] - area[1], max(136, layout.totalHeightForWidth(width)))
+    header.addWidget(close)
+    width = min(area[2] - area[0], max(196, layout.minimumSize().width(), min(width_limit, measured + 34)))
+    height = layout.totalHeightForWidth(width) if isinstance(content, QLabel) else 202
+    height = min(area[3] - area[1], max(layout.minimumSize().height(), height))
     win.resize(width, height)
     win.move(*bubble_position(pet, area, width, height)[:2])
     return win

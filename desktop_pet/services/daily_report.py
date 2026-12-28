@@ -53,7 +53,7 @@ class DailyReport:
                     totals[row.id] += row.seconds
                     categories[row.label] += row.seconds
                     names[row.id] = row.display
-        focus = sum(self.store.event_sum(day, 'focus_planned_minutes') for day in days)
+        focus = self.store.event_sum(days[0], 'focus_planned_minutes', through=days[-1])
         seconds = sum(totals.values())
         if not math.isfinite(focus) or focus < 0 or not math.isfinite(seconds):
             raise ValueError('报告时长无效')

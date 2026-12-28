@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from desktop_pet.services.research import Research, read_progress, read_gpu
+from desktop_pet.services.research import Research, read_gpu
 
 
 class ResearchTests(unittest.TestCase):
@@ -37,28 +37,28 @@ class ResearchTests(unittest.TestCase):
         self.path.write_text('private\nEpoch [1/20] Step: 23/57 loss=1.4e-03\nTraining finished', encoding='utf8')
         svc.execute('research.watch', {'path': str(self.path)})
         self.advance()
-        self.assertEqual(svc.log['metrics'], dict(epoch='1/20', step='23/57', loss='1.4e-03'))
-        self.assertEqual(svc.log['status'], 'done')
+        self.assertEqual(svc.jobs['log']['log']['metrics'], dict(epoch='1/20', step='23/57', loss='0.0014'))
+        self.assertEqual(svc.jobs['log']['log']['status'], 'done')
         svc.app.notify.assert_not_called()
         self.assertNotIn('private', json.dumps(svc.snapshot()))
         self.assertNotIn(self.path.parent.name, json.dumps(svc.snapshot()))
         with self.path.open('a') as file:
             file.write('\n{"global_step":42, "train_loss":0.41}\n')
         self.advance()
-        self.assertIsNone(svc.log['status'])
-        self.assertEqual(svc.log['metrics']['step'], '42')
+        self.assertIsNone(svc.jobs['log']['log']['status'])
+        self.assertEqual(svc.jobs['log']['log']['metrics']['step'], '42')
         with self.path.open('a') as file:
             file.write('RuntimeError: CUDA out of memory')
         self.advance()
         self.advance()
         svc.app.notify.assert_called_once()
-        self.assertEqual(svc.log['status'], 'failed')
+        self.assertEqual(svc.jobs['log']['log']['status'], 'failed')
         self.path.write_text('训练完成', encoding='utf8')
         self.advance()
         self.assertEqual(svc.app.notify.call_count, 2)
-        self.assertEqual(svc.log['metrics'], {})
+        self.assertEqual(svc.jobs['log']['log']['metrics'], {})
         svc.execute('research.stop', {})
-        self.assertFalse(svc.snapshot()['filename'])
+        self.assertFalse(svc.snapshot()['jobs'])
         svc.app.store.set.assert_not_called()
 
     def test_local_paths_and_stale_reads(self):
@@ -66,14 +66,15 @@ class ResearchTests(unittest.TestCase):
         for bad in ['foo.log', str(self.path.with_suffix('.exe')), r'\\remote\share\file.log']:
             with self.assertRaises(ValueError):
                 svc.execute('research.watch', {'path':bad})
-        self.assertIn('error', read_progress(self.path, {}))
-        self.path.write_bytes(b'\0data')
-        self.assertIn('error', read_progress(self.path, {}))
         svc.execute('research.watch', {'path':str(self.path)})
+        self.advance()
+        self.assertIn('error', svc.snapshot()['jobs'][0]['log'])
+        self.path.write_bytes(b'\0data')
+        self.advance()
+        self.assertIn('非文本', svc.snapshot()['jobs'][0]['log']['error'])
         svc.execute('research.stop', {})
         self.advance()
-        self.assertFalse(svc.log)
-        self.assertIsNone(svc.path)
+        self.assertFalse(svc.jobs)
 
     def test_gpu_metrics_and_disable(self):
         with patch.object(Path, 'is_file', return_value=True), patch('subprocess.run') as command:
@@ -100,11 +101,11 @@ class ResearchPanelTests(unittest.TestCase):
         owner = Mock()
         owner.is_pending.return_value = False
         view = ResearchPanel(owner)
-        view.update_snapshot({'research': {'gpu_enabled': True, 'watching': True,
-                                           'log':{'metrics':{'epoch':'12', 'loss':'0.005'}}}})
+        job = dict(id='log', filename='demo.log', log={'metrics': {'epoch': '12', 'loss': '0.005'}})
+        view.update_snapshot({'research': {'gpu_enabled': True, 'jobs': [job]}})
         owner.dispatch.assert_not_called()
-        self.assertTrue(view.stop.isEnabled())
-        self.assertIn('0.005', view.metrics.text())
+        self.assertTrue(view.cards[0].stop.isEnabled())
+        self.assertIn('0.005', view.cards[0].metrics.text())
         view.enabled.click()
         owner.dispatch.assert_called_once_with('research.gpu', {'enabled': False}, view.enabled)
         self.assertLess(view.minimumSizeHint().width(), 450)

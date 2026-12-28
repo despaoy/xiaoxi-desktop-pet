@@ -61,6 +61,11 @@ try {
     if ($verified.ok -ne $true -or $verified.platform -ne 'windows' -or -not $verified.animations.idle.frames) {
         throw "Native runtime verification failed: $report"
     }
+    foreach ($folder in @((Join-Path $root 'dist'), (Join-Path $root 'dist\previous'))) {
+        if ((Test-Path -LiteralPath $folder) -and ((Get-Item -LiteralPath $folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw '安装目录或备份目录为链接，已停止替换。'
+        }
+    }
     Start-Process -FilePath $newExe -ArgumentList '--quit' -WindowStyle Hidden -Wait
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     $oldExe = Join-Path $target 'XiaoXi.exe'
@@ -81,6 +86,33 @@ try {
     catch {
         if ($backup -and -not (Test-Path -LiteralPath $target)) { Move-Item -LiteralPath $backup -Destination $target }
         throw
+    }
+    # Rotate only a previously recorded, unmodified build. An unknown folder is never a candidate.
+    if ($backup) {
+        try {
+            $previous = Split-Path $backup
+            $receipt = Join-Path $previous '.managed-backup.json'
+            if ((Test-Path -LiteralPath $receipt) -and ((Get-Item -LiteralPath $receipt -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw '备份清单为链接'
+            }
+            if (Test-Path -LiteralPath $receipt) {
+                $stamp = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+                if ($stamp.name -cmatch '^XiaoXi-[0-9]{8}-[0-9]{6}$') {
+                    $prior = Assert-ProjectPath (Join-Path $previous $stamp.name)
+                    if ($prior -ne $backup -and (Test-Path -LiteralPath $prior -PathType Container)) {
+                        $check = & $Python tools/release_safety.py $prior --fingerprint
+                        if ($LASTEXITCODE -eq 0 -and $check -ceq $stamp.hash) {
+                            Add-Type -AssemblyName Microsoft.VisualBasic
+                            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($prior, 'OnlyErrorDialogs', 'SendToRecycleBin')
+                        }
+                    }
+                }
+            }
+            $hash = & $Python tools/release_safety.py $backup --fingerprint
+            if ($LASTEXITCODE -eq 0) {
+                @{name=(Split-Path $backup -Leaf); hash=$hash} | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding UTF8
+            }
+        } catch { Write-Warning "备份轮换已跳过：$_" }
     }
     Write-Host "构建完成：$target\XiaoXi.exe"
     Write-Host '个人记录存放于 %LOCALAPPDATA%\XiaoXi\data，更新应用不会覆盖记录。'

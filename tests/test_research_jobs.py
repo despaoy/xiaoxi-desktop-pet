@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from desktop_pet.services.research import Research, progress
+from desktop_pet.services.research import Research, _collect
 
 
 class JobsTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class JobsTests(unittest.TestCase):
             self.assertNotIn(directory, json.dumps(jobs))
 
     def test_stale_once_then_done(self):
-        log = progress(b'Epoch:1', {}, 1, 7, int(time.time()-900)*10**9)
+        log = dict(timestamp=time.time()-900, metrics={'epoch':'1'})
         job = dict(log=log, stale=False, filename='job.log')
         self.svc._update(job, log)
         self.svc._update(job, log)
@@ -46,17 +46,26 @@ class JobsTests(unittest.TestCase):
         self.svc._update(job, dict(log, status='done'))
         self.app.motion_event.assert_called_with('research_done')
 
-    def test_curves_and_eta_restart(self):
+    @patch('desktop_pet.services.log_source.sample')
+    def test_records_and_eta_restart(self, sample):
+        self.svc._add(str(Path('train.log').resolve()), '', {})
+        job = self.svc.jobs['log']
+
+        def update(data, seconds):
+            sample.return_value = dict(inode=1, size=len(data), mtime=seconds*10**9, data=data)
+            job.update(_collect(job))
+
         data = b'Epoch 1/10 loss: 2 acc: 0.3'
-        first = progress(data, {}, 1, len(data), 100*10**9)
+        update(data, 100)
         data += b'\nEpoch 2/10 loss: .5 accuracy: .4'
-        second = progress(data, first, 1, len(data), 120*10**9)
-        self.assertEqual(second['eta'], 160)
-        self.assertEqual(second['curves'], dict(loss=[2,.5], acc=[.3,.4]))
-        data += b'\nTraining finished\nEpoch 1/10 loss: 1'
-        third = progress(data, second, 1, len(data), 130*10**9)
-        self.assertNotIn('eta', third)
-        self.assertEqual(third['curves']['loss'], [1])
+        update(data, 120)
+        self.assertEqual(job['log']['eta'], 160)
+        self.assertEqual([r['values']['loss'] for r in job['records']], [2, .5])
+        self.assertEqual(job['log']['metrics']['acc'], '0.4')
+        update(data + b'\nTraining finished\nEpoch 1/10 loss: 1', 130)
+        self.assertNotIn('eta', job['log'])
+        self.assertEqual(job['records'][-1]['values']['loss'], 1)
+        self.assertEqual(job['records'][-1]['run'], 2)
 
     @patch('desktop_pet.services.remote_sample.validate_remote')
     @patch('desktop_pet.services.remote_sample.read_remote')

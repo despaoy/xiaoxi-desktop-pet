@@ -34,15 +34,6 @@ def shortcut_presentation(action_id, title):
     return label, SHORTCUT_ICONS.get(action_id, 'heart')
 
 
-def display_scale(pixels_per_inch):
-    """Convert measured DPI to a bounded scale for physical-pixel previews only."""
-    try:
-        value = float(pixels_per_inch) / 96
-    except (TypeError, ValueError, OverflowError):
-        return 1.0
-    return min(4.0, max(0.75, value)) if math.isfinite(value) else 1.0
-
-
 def layout_width(measure, quick_labels, category_labels, scale, screen_width):
     # Three equal cells: icon+gap+horizontal padding=28 logical px, outer
     # insets/gaps=34px. This was absent from the old category-only calculation.

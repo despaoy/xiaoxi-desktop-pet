@@ -16,6 +16,18 @@ spec.loader.exec_module(release_safety)
 
 
 class ReleaseSafetyTests(unittest.TestCase):
+    def test_fingerprint_detects_modified_content_and_extra_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            app = root / 'XiaoXi.exe'
+            app.write_bytes(b'one')
+            before = release_safety.fingerprint(root)
+            app.write_bytes(b'two')
+            self.assertNotEqual(before, release_safety.fingerprint(root))
+            app.write_bytes(b'one')
+            (root / 'notes').mkdir()
+            self.assertNotEqual(before, release_safety.fingerprint(root))
+
     def test_missing_output_is_valid_for_first_build(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(release_safety.audit_distribution(Path(folder) / 'new'), [])

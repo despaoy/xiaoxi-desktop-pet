@@ -73,7 +73,79 @@ class HubIntegrationTests(unittest.TestCase):
             self.assertTrue(result['ok'],result.get('error'))
         self.qt.processEvents()
 
+    def page(self, name):
+        self.window.select_page(name)
+        return self.window.page_widgets[name]
+
     def actions(self,name): return [m for m in self.sent if m['action']==name]
+
+    def test_research_editor_survives_navigation_and_receives_new_keys(self):
+        bench = self.page('workbench')
+        snapshot = self.backend.snapshot()
+        job = dict(id='log', filename='a.log', config={}, log={}, keys=['loss'])
+        snapshot['research'] = dict(jobs=[job])
+        self.window.apply_snapshot(snapshot)
+        bench.open_metric('research')
+        panel = bench.panels['research']
+        panel.open_settings('log')
+        editor = panel._editors[0]
+        editor.name.setText('保留草稿')
+        self.window.select_page('home')
+        job['keys'] = ['loss', 'val/acc']
+        self.window.apply_snapshot(snapshot)
+        self.assertGreaterEqual(editor.metric_field.findText('val/acc'), 0)
+        self.assertEqual(editor.name.text(), '保留草稿')
+        snapshot['research']['jobs'] = []
+        self.window.apply_snapshot(snapshot)
+        self.assertFalse(panel._editors)
+
+    def test_background_pages_refresh_on_entry(self):
+        page = self.window.page_widgets['usage']
+        snapshot = self.backend.snapshot()
+        with patch.object(page, 'update_snapshot', wraps=page.update_snapshot) as update:
+            self.window.apply_snapshot(snapshot)
+            self.window.apply_snapshot(snapshot)
+            update.assert_not_called()
+            self.window.select_page('usage')
+            update.assert_called_once_with(snapshot)
+            self.window.select_page('home')
+            self.window.apply_snapshot(snapshot)
+            update.assert_called_once()
+
+    def test_success_ack_without_state_does_not_revert_switch(self):
+        page = self.page('settings')
+        box = page.desktop_controls['snap']
+        self.assertTrue(box.isChecked())
+        box.click()
+        request = self.requests.pop()
+        self.window.apply_result({'id': request['id'], 'ok': True})
+        self.assertFalse(box.isChecked())
+        self.backend.execute(request['action'], request['payload'])
+        self.window.apply_snapshot(self.backend.snapshot())
+        self.assertFalse(box.isChecked())
+        box.click()
+        self.window.apply_result({'id': self.requests.pop()['id'], 'ok': False})
+        self.assertFalse(box.isChecked())
+
+    def test_ack_and_snapshot_share_one_packet_without_caching_the_snapshot(self):
+        from desktop_pet.qt_hub_host import QtHubHost
+        host = QtHubHost(self.app, self.fail)
+        host.visible = host.ready = True
+        page = self.page('settings')
+        box = page.desktop_controls['snap']
+        box.click()
+        request = self.requests.pop()
+        host.handle(request)
+        response = host.outgoing.get_nowait()
+        self.assertTrue(response['ok'])
+        self.assertIn('snapshot', response)
+        self.assertTrue(host.outgoing.empty())
+        self.assertNotIn('snapshot', host.replies[request['id']])
+        with patch.object(page, 'update_snapshot', wraps=page.update_snapshot) as update:
+            self.window.apply_result(response)
+            update.assert_called_once()
+        self.assertFalse(box.isChecked())
+        self.assertTrue(box.isEnabled())
 
     def test_desktop_controls_fit_narrow_window_and_keep_pending_value(self):
         self.window.resize(680, 460)
@@ -96,7 +168,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.actions('settings.desktop')), 4)
 
     def test_motion_switches_round_trip(self):
-        page = self.window.page_widgets['settings']
+        page = self.page('settings')
         self.assertTrue(page.motion_controls['actions'].isChecked())
         page.motion_controls['actions'].click()
         self.flush()
@@ -125,7 +197,7 @@ class HubIntegrationTests(unittest.TestCase):
 
     def test_failed_inline_todo_toggle_restores_checkbox(self):
         self.backend.execute('todo.save',{'title':'保持真实状态'})
-        self.window.apply_snapshot(self.backend.snapshot());page=self.window.page_widgets['focus']
+        self.window.apply_snapshot(self.backend.snapshot());page=self.page('focus')
         page.todo_table.item(0,1).setCheckState(Qt.CheckState.Checked)
         message=self.requests.pop()
         self.window.apply_result({'id':message['id'],'ok':False,'error':'保存失败','snapshot':self.backend.snapshot()})
@@ -178,7 +250,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertIn('恢复', w.status.text())
 
     def test_unreadable_startup_is_disabled_and_recovers_without_writing(self):
-        page = self.window.page_widgets['settings']
+        page = self.page('settings')
         with patch('desktop_pet.platform_win.startup_enabled', side_effect=PermissionError()):
             self.window.apply_snapshot(self.backend.snapshot())
         self.assertFalse(page.startup.isEnabled())
@@ -193,7 +265,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.app.hotkey = SimpleNamespace(registered=False, favorite_hotkeys=True,
                                            favorite_registered=[0, 2, 3])
         self.window.apply_snapshot(self.backend.snapshot())
-        page = self.window.page_widgets['settings']
+        page = self.page('settings')
         self.assertIn('未注册成功', page.hotkey.text())
         self.assertIn('数字键 2', page.favorite_status.text())
         self.app.hotkey.favorite_registered.append(1)
@@ -202,7 +274,7 @@ class HubIntegrationTests(unittest.TestCase):
 
     def test_settings_contains_appearance_without_retired_entry(self):
         from PySide6.QtWidgets import QPushButton
-        page=self.window.page_widgets['settings']
+        page=self.page('settings')
         texts=[b.text() for b in self.window.findChildren(QPushButton)]
         self.assertFalse(any('原设置' in t or '原形象' in t for t in texts))
         self.assertFalse(hasattr(page, 'image_options'))
@@ -213,7 +285,7 @@ class HubIntegrationTests(unittest.TestCase):
     def test_confirmation_preserves_the_revision_that_was_on_screen(self):
         self.productivity.start_focus(25)
         self.window.apply_snapshot(self.backend.snapshot())
-        page = self.window.page_widgets['focus']
+        page = self.page('focus')
         before = self.productivity.timer.revision
         def switch_while_confirming(*_):
             self.productivity.stop_focus()
@@ -241,7 +313,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertIn('真正下一项', self.window.page_widgets['home'].next_reminder.text())
 
     def test_drag_mode_survives_refresh(self):
-        page = self.window.page_widgets['settings']
+        page = self.page('settings')
         self.assertEqual(page.drag_mode.currentData(), 'free')
         self.backend.execute('settings.drag_mode', {'mode': 'locked'})
         self.window.apply_snapshot(self.backend.snapshot())
@@ -250,7 +322,7 @@ class HubIntegrationTests(unittest.TestCase):
 
     def test_usage_has_current_controls_without_old_panel(self):
         from PySide6.QtWidgets import QPushButton
-        page=self.window.page_widgets['usage']
+        page=self.page('usage')
         self.assertFalse(any('原统计' in b.text() for b in page.findChildren(QPushButton)))
         page.scope.setCurrentIndex(page.scope.findData('screen'))
         page.scope.activated.emit(page.scope.currentIndex())
@@ -262,7 +334,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertEqual(self.store.get('usage.view'),'all')
 
     def test_editor_save_persists_and_poll_preserves_draft(self):
-        page=self.window.page_widgets['focus']
+        page=self.page('focus')
         page._todo_editor(create=True)
         editor=page._editors[-1];title=editor.findChild(QLineEdit)
         title.setText('在小屋里完成的事项')
@@ -279,7 +351,7 @@ class HubIntegrationTests(unittest.TestCase):
         finally:reopened.close()
 
     def test_timer_buttons_and_pending_lock_across_snapshot(self):
-        page=self.window.page_widgets['focus'];page.minutes.setValue(35)
+        page=self.page('focus');page.minutes.setValue(35)
         page.start_button.click();self.assertFalse(page.start_button.isEnabled())
         self.window.apply_snapshot(self.backend.snapshot())
         self.assertFalse(page.start_button.isEnabled())
@@ -292,13 +364,13 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertTrue(page.resume_button.isEnabled())
 
     def test_focus_true_false_true_each_emits_after_ack(self):
-        control=self.window.page_widgets['settings'].focused
+        control=self.page('settings').focused
         for desired in [True,False,True]:
             control.click();self.flush();self.assertEqual(self.app.focused,desired)
         self.assertEqual([m['payload']['enabled'] for m in self.actions('settings.focused')],[True,False,True])
 
     def test_double_click_selection_excludes_non_companion_actions(self):
-        combo=self.window.page_widgets['settings'].double
+        combo=self.page('settings').double
         self.assertEqual([combo.itemData(i) for i in range(combo.count())],['companion.greeting','companion.wave'])
         combo.setCurrentIndex(1);combo.activated.emit(1);self.flush()
         self.assertEqual(self.store.get('navigation.double_click'),'companion.wave')
@@ -321,7 +393,7 @@ class HubIntegrationTests(unittest.TestCase):
             self.assertTrue(w.nav_buttons['workbench'].isChecked())
 
     def test_scale_presets_pending_refresh_and_recall(self):
-        page = self.window.page_widgets['settings']
+        page = self.page('settings')
         self.assertTrue(page.scale_presets[80].isChecked())
         QTest.keyClick(page.scale, Qt.Key.Key_Right)
         page.scale_presets[60].click()
@@ -344,7 +416,7 @@ class HubIntegrationTests(unittest.TestCase):
         self.assertTrue(page.recall.isEnabled())
 
     def test_slider_keyboard_commits_to_real_backend(self):
-        page=self.window.page_widgets['settings'];slider=page.scale
+        page=self.page('settings');slider=page.scale
         self.assertTrue(slider.isEnabled());self.assertEqual(slider.value(),80)
         QTest.keyClick(slider,Qt.Key.Key_Right)
         # Timer debounce protects keyboard-driven value from polling overwrites.

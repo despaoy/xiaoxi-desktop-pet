@@ -52,6 +52,21 @@ class TrainingSettingsTests(TestCase):
         self.assertFalse(ed.grab().isNull())
         return ed
 
+    def test_progress_and_details_follow_task(self):
+        self.job['log'] = dict(percent=0, metrics={'epoch':'1/500'})
+        self.job['analysis'] = dict(anomaly='loss 异常')
+        self.snapshot([self.job, self.other])
+        card = self.panel.cards[0]
+        self.assertEqual(card.progress.value(), 0)
+        self.assertFalse(card.progress.isHidden())
+        self.assertIn('1 项需关注', self.panel.count.text())
+        card.more.click()
+        self.assertFalse(card.details.isHidden())
+        self.snapshot([self.other])
+        self.assertTrue(card.details.isHidden())
+        self.assertTrue(card.progress.isHidden())
+        self.assertFalse(card.warning.text())
+
     def test_sources_and_toggle(self):
         self.assertTrue(self.panel.desktop.isChecked())
         self.panel.desktop.click()

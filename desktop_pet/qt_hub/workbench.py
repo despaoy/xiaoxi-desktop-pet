@@ -8,7 +8,7 @@ from .common import Card, button, label, clear_layout, set_checked
 from .presence_panel import PresencePanel
 from .custom_panel import CustomPanel
 from .report_panel import ReportPanel
-from .research_panel import ResearchPanel
+from .research_panel import ResearchPanel, attention_count
 from .codex_panel import CodexPanel
 from ..services.workbench import CONDITIONS, DELAYS, EVENTS
 
@@ -24,9 +24,9 @@ class RulesPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
         events = Card('事件回应')
-        self.event = QComboBox()
+        self.event_combo = QComboBox()
         for key, title in EVENTS.items():
-            self.event.addItem(title, key)
+            self.event_combo.addItem(title, key)
         self.action = QComboBox()
         self.action.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.preview = button('试播', 'play', True)
@@ -35,17 +35,17 @@ class RulesPanel(QWidget):
         fields.setHorizontalSpacing(12)
         fields.setVerticalSpacing(6)
         events.layout.addLayout(fields)
-        self.event.currentIndexChanged.connect(self.refresh_selection)
+        self.event_combo.currentIndexChanged.connect(self.refresh_selection)
         self.action.activated.connect(self.bind)
         self.preview.clicked.connect(lambda: owner.dispatch('rules.preview', {
-            'event': self.event.currentData()}, self.preview))
+            'event': self.event_combo.currentData()}, self.preview))
         self.delay = QComboBox()
         for seconds in DELAYS:
             self.delay.addItem(f'{seconds} 秒', seconds)
         self.delay.activated.connect(lambda i: owner.dispatch(
             'rules.delay', {'seconds': self.delay.itemData(i)}, self.delay))
         for i, (title, control) in enumerate((
-                ('触发事件', self.event), ('播放动作', self.action), ('最短间隔', self.delay))):
+                ('触发事件', self.event_combo), ('播放动作', self.action), ('最短间隔', self.delay))):
             control.setAccessibleName(title)
             fields.addWidget(label(title, 'eyebrow'), 0, i)
             fields.addWidget(control, 1, i)
@@ -57,9 +57,9 @@ class RulesPanel(QWidget):
         for key, title in CONDITIONS.items():
             self.condition.addItem(title, key)
         self.condition.activated.connect(lambda i: owner.dispatch('rules.condition', {
-            'event': self.event.currentData(), 'condition': self.condition.itemData(i)}, self.condition))
+            'event': self.event_combo.currentData(), 'condition': self.condition.itemData(i)}, self.condition))
         check = button('检查条件', 'check')
-        check.clicked.connect(lambda: owner.dispatch('rules.check', {'event': self.event.currentData()}, check))
+        check.clicked.connect(lambda: owner.dispatch('rules.check', {'event': self.event_combo.currentData()}, check))
         fields.addWidget(self.condition, 2, 0)
         fields.addWidget(check, 2, 1)
         fields.addWidget(self.preview, 2, 2)
@@ -90,15 +90,15 @@ class RulesPanel(QWidget):
             check.setText(text.replace('&', '&&'))
 
     def bind(self, index):
-        self.owner.dispatch('rules.bind', {'event': self.event.currentData(),
+        self.owner.dispatch('rules.bind', {'event': self.event_combo.currentData(),
                             'clip': self.action.itemData(index)}, self.action)
 
     def refresh_selection(self):
-        clip = self.bindings.get(self.event.currentData(), '')
+        clip = self.bindings.get(self.event_combo.currentData(), '')
         with QSignalBlocker(self.action):
             self.action.setCurrentIndex(self.action.findData(clip))
         if not self.owner.is_pending(self.condition):
-            self.condition.setCurrentIndex(self.condition.findData(self.conditions.get(self.event.currentData(), '')))
+            self.condition.setCurrentIndex(self.condition.findData(self.conditions.get(self.event_combo.currentData(), '')))
         self.preview.setEnabled(bool(clip) and not self.owner.is_pending(self.preview))
 
     def update_snapshot(self, s):
@@ -217,8 +217,7 @@ class WorkbenchPage(QWidget):
         research = s.get('research', {})
         gpu = research.get('gpu', {})
         jobs = research.get('jobs', [])
-        alerts = sum(bool(log.get('error') or log.get('stale') or log.get('status') == 'failed')
-                     for log in (job['log'] for job in jobs))
+        alerts = attention_count(jobs)
         if alerts:
             monitor = f'{alerts} 项需关注'
         elif gpu.get('devices'):

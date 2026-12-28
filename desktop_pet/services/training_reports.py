@@ -188,6 +188,10 @@ class TrainingReports:
         for job in active.values():
             if job['log'] and _ready(job):
                 self._observe(job, t)
+            elif not job.get('fault'):
+                # Truncation can restart the run counter at one. Drop deferred notices too.
+                self._pending.pop(id(job), None)
+                self._state.pop(id(job), None)
         daily = self.options['daily']
         if daily:
             now = now or datetime.now()

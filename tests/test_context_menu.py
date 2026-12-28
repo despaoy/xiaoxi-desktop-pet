@@ -99,6 +99,22 @@ class MenuQtTests(unittest.TestCase):
         self.qt.processEvents()
         return menu
 
+    def test_pointer_crossing_preserves_flyout_until_hover_settles(self):
+        self.store.set('pet.smooth', False)
+        menu = self.open()
+        self.assertEqual(menu.windowOpacity(), 1)
+        self.assertEqual(menu.fade.state(), menu.fade.State.Stopped)
+        menu.open_submenu(menu.rows[0])
+        flyout = menu.flyout
+        menu.schedule_submenu(menu.rows[1])
+        self.assertIs(menu.flyout, flyout)
+        flyout.enterEvent(None)
+        self.assertFalse(menu.hover.isActive())
+        self.assertIs(menu.active_anchor, menu.rows[0])
+        menu.schedule_submenu(menu.rows[1])
+        menu.hover.timeout.emit()
+        self.assertIs(menu.active_anchor, menu.rows[1])
+
     def test_replacing_hover_and_cancel(self):
         menu = self.open()
         menu.schedule_submenu(menu.rows[0])

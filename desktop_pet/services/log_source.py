@@ -28,23 +28,19 @@ def _local(path, previous):
         old_size = previous.get('size', 0)
         if same and size == old_size and info.st_mtime_ns == previous.get('mtime'):
             return previous
-        header = ''
-        if path.suffix.lower() in ('.csv', '.tsv'):
-            line = stream.readline(min(size, remote_sample.HEADER + 1))
-            if len(line) > remote_sample.HEADER:
-                return {'error': '表头超过 8 KiB，无法识别列名。'}
-            header = remote_sample.decode_header(line)
         offset = max(0, size - remote_sample.WINDOW)
-        data = b''
-        if same and offset < old_size < size:
-            # Verify overlap before reusing bytes after copy-truncate or replacement.
-            cache = previous['data'][offset - previous['offset']:]
-            overlap = cache[-256:]
-            stream.seek(old_size - len(overlap))
-            if stream.read(len(overlap)) == overlap:
-                data = cache
-        stream.seek(offset + len(data))
-        data += stream.read(size - offset - len(data))
+        header = ''
+        table = path.suffix.lower() in ('.csv', '.tsv')
+        if table or (offset and path.suffix.lower() in ('.log', '.txt', '.out')):
+            line = stream.readline(min(size, remote_sample.HEADER + 1)).split(b'\n', 1)[0]
+            if len(line) > remote_sample.HEADER and table:
+                return {'error': '表头超过 8 KiB，无法识别列名。'}
+            if table or (len(line) <= remote_sample.HEADER and any(d in line for d in (b',', b';', b'\t'))):
+                header = remote_sample.decode_header(line)
+        # Read the bounded local window on changes. A matching 256-byte suffix
+        # cannot prove that earlier metrics or the table schema were not rewritten.
+        stream.seek(offset)
+        data = stream.read(size - offset)
         if len(data) != size - offset:
             return {'error': '采样过程中日志发生变化，稍后重试。'}
     return dict(inode=info.st_ino, size=size, mtime=info.st_mtime_ns,
