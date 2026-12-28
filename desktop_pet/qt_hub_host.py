@@ -65,7 +65,12 @@ def run(connection, motion_dir=None):
                         window.restore()
                         timer.setInterval(40)
                         editor = message.get('editor')
-                        if editor in ('reminder', 'todo'):
+                        if isinstance(editor, str) and editor.startswith('research:'):
+                            window.select_page('workbench')
+                            page = window.page_widgets['workbench']
+                            page.open_metric('research')
+                            page.panels['research'].open_settings(editor.partition(':')[2])
+                        elif editor in ('reminder', 'todo'):
                             window.select_page('focus')
                             page = window.page_widgets['focus']
                             if page._editors:

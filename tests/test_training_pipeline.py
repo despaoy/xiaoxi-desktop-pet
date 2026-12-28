@@ -1,0 +1,126 @@
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from desktop_pet.core.storage import Store
+from desktop_pet.services.research import Research
+
+
+class TrainingPipeline(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        store = Store(self.root)
+        self.addCleanup(store.close)
+        self.app = SimpleNamespace(store=store, notify=Mock(), motion_event=Mock())
+        self.service = Research(self.app)
+        self.addCleanup(self.service.close)
+
+    def sample(self):
+        svc = self.service
+        svc._next['log'] = 0
+        svc.tick(None)
+        deadline = time.monotonic() + 4
+        while svc._pending and time.monotonic() < deadline:
+            time.sleep(.01)
+            svc.tick(None)
+        self.assertFalse(svc._pending)
+        return svc._jobs(True)[0]
+
+    def watch(self, data, suffix='.jsonl', **config):
+        self.path = self.root / ('training' + suffix)
+        self.path.write_text(data, encoding='utf8')
+        self.service.execute('research.watch', dict(path=str(self.path), config=config))
+        return self.sample()
+
+    def append(self, text):
+        with self.path.open('a', encoding='utf8') as f:
+            f.write(text)
+        return self.sample()
+
+    def test_sparse_records_and_independent_phases(self):
+        j = self.watch('{"epoch":120,"step":12000,"phase":"train","loss":0.2}\n'
+                       '{"epoch":120,"step":12000,"phase":"val","loss":0.22,"accuracy":0.85}\n'
+                       '{"epoch":120,"step":12000,"phase":"save","file":"secret_model.pt"}\n'
+                       '{"epoch":123,"step":12300,"loss":0.19}\n',
+                       metric='accuracy', target=86, total=200, unit='%', scale=100)
+        self.assertEqual([r['epoch'] for r in j['records']], [120, 123])
+        first, second = j['records']
+        self.assertEqual(len(first['events']), 3)
+        self.assertEqual(first['values']['train/loss'], .2)
+        self.assertEqual(first['values']['val/loss'], .22)
+        self.assertNotIn('accuracy', second['values'])
+        self.assertEqual((j['goal']['epoch'],j['goal']['value']), (120, 85))
+        self.assertEqual(j['log']['percent'], 62)
+        self.assertNotIn('secret_model.pt', json.dumps(self.service.snapshot()))
+        self.app.notify.assert_not_called()
+        j = self.append('{"epoch":125,"step":12500,"accuracy":0.87}\n')
+        self.assertTrue(j['goal']['met'])
+        self.append('{"epoch":130,"step":13000,"accuracy":0.88}\n')
+        self.app.notify.assert_called_once()
+        self.assertEqual(len(first['events']), 3)
+
+    def test_run_isolation_and_partial_lines(self):
+        self.watch('{"run_id":"one","step":8,"acc":0.82}\n{"run_id":"one","step":1', metric='acc')
+        j = self.append('0,"loss":0.33}\n')
+        self.assertEqual([r['step'] for r in j['records']], [8, 10])
+        j = self.append('{"run_id":"two","step":13,"loss":3.1}\n')
+        self.assertIsNone(j['goal']['value'])
+        self.assertEqual(j['records'][-1]['run'], 2)
+        j = self.append('{"step":1,"loss":0.1}\n')
+        self.assertEqual(j['records'][-1]['run'], 3)
+        self.path.write_text('{"step":4,"loss":0.2}\n')
+        self.assertEqual(self.sample()['records'][-1]['run'], 4)
+
+    def test_csv_and_reopen(self):
+        self.watch('step,RMSE,notes\n1,0.42,abc\n', '.csv', metric='RMSE',
+                   target=.35, baseline=.43, comparable=True, remember=True, total=50)
+        j = self.append('14,0.33,xyz\n')
+        self.assertEqual(j['log']['percent'], 28)
+        self.assertTrue(j['goal']['met'])
+        restored = Research(self.app)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.path, self.path)
+        self.assertEqual(restored.jobs['log']['config']['metric'], 'RMSE')
+        self.service.execute('research.stop', {})
+        self.assertEqual(self.app.store.get('research.sources'), [])
+
+    def test_regex_and_freeze_on_read_error(self):
+        j = self.watch('E4 ~ 0.21\n', '.txt', format='regex',
+                       pattern=r'E(?P<epoch>\d+) ~ (?P<rmse>[\d.]+)', metric='rmse', target=.25)
+        self.assertTrue(j['goal']['met'])
+        self.path.unlink()
+        j = self.sample()
+        self.assertIn('error', j['log'])
+        self.assertIsNone(j['goal']['met'])
+        self.assertEqual(j['records'][0]['values']['rmse'], .21)
+        self.sample()
+        self.app.notify.assert_called_once()
+
+    def test_window_and_terminal(self):
+        j = self.watch(''.join(f'Epoch {n}/500 loss=0.5\n' for n in range(200)), '.log')
+        self.assertEqual(len(j['records']), 180)
+        j = self.append('Training finished\nEpoch 205/500 loss=1\n')
+        self.assertEqual(j['records'][-1]['run'], 2)
+        self.assertEqual(j['log']['curves']['loss'], [1])
+        self.assertEqual(j['log']['percent'], 41)
+        self.assertIsNone(j['log']['status'])
+
+
+    def test_quoted_failure_is_not_a_status_change(self):
+        self.watch('{"step":10,"loss":0.3}\n')
+        job = self.append('{"step":11,"note":"training failed in previous run","loss":0.1}\n')
+        self.assertIsNone(job['log']['status'])
+        self.app.notify.assert_not_called()
+
+    def test_budget_keeps_newest_record_and_details(self):
+        from desktop_pet.services.training_records import bounded
+        items = [dict(events=[dict(raw='x'*4096, fields={})]*4) for _ in range(180)]
+        recent = bounded(items)
+        self.assertLess(len(recent), 180)
+        self.assertIs(recent[-1], items[-1])

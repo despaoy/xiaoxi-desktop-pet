@@ -312,7 +312,7 @@ class HubWindow(QWidget):
         else:
             result=message.get('result')
             if isinstance(result,str) and result:self.toast(result)
-            elif pending and not pending[0].startswith('window.editing'):self.toast('已更新。')
+            elif pending and not pending[0].startswith(('window.editing', 'research.preview')):self.toast('已更新。')
             if callback:
                 try:callback(result)
                 except RuntimeError:pass  # The user may already have dismissed the form.

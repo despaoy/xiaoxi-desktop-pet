@@ -61,7 +61,11 @@ def check_runtime(destination):
         from PySide6.QtWidgets import QApplication
         # Exercise the platform plugin before the existing desktop app exits.
         app = QApplication.instance() or QApplication([])
-        for name in ('PIL._webp', 'PySide6.QtSvg', 'desktop_pet.qt_hub.window'):
+        for name in ('PIL._webp', 'PySide6.QtSvg', 'desktop_pet.qt_hub.window',
+                     'desktop_pet.training_dock', 'desktop_pet.qt_hub.training_settings',
+                     'desktop_pet.qt_hub.training_assistant',
+                     'desktop_pet.training_compare', 'desktop_pet.services.task_ingress',
+                     'desktop_pet.services.tb_reader'):
             import_module(name)
         root = Path(__file__).resolve().parent.parent
         checked_plugins = []
@@ -80,11 +84,20 @@ def check_runtime(destination):
                     raise RuntimeError(desktop.plugins.records)
                 if error := HubBackend(desktop).snapshot()['usage']['error']:
                     raise RuntimeError(error)
+                from desktop_pet.services.research import _collect
+                probe = Path(temp) / 'check.jsonl'
+                probe.write_text('{"epoch":2,"loss":0.5}\n{"epoch":5,"loss":0.2}\n', encoding='utf-8')
+                service = desktop.workbench.parts['research']
+                key = service._add(str(probe), '', {'metric': 'loss', 'target': 0.3})
+                sample = _collect(service.jobs[key])
+                if (sample['analysis']['best'].get('epoch') != 5 or not sample['goal']['met']
+                        or [r['epoch'] for r in sample['records']] != [2, 5]):
+                    raise RuntimeError('训练监控自检失败')
             finally:
                 desktop.close()
         result = {'ok': True, 'qt': QtCore.__version__, 'platform': app.platformName(),
                   'appearance': 'idle-clean.webp', 'plugins': checked_plugins,
-                  'animations': animations}
+                  'animations': animations, 'training': True}
     except Exception:
         result = {'ok': False, 'error': traceback.format_exc()}
     Path(destination).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')

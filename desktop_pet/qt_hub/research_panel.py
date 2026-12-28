@@ -1,7 +1,8 @@
 """Read-only GPU and training progress cards."""
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, Qt, QTime
 from PySide6.QtGui import QPainter, QPen, QPolygonF, QColor
-from PySide6.QtWidgets import QCheckBox, QLineEdit, QSizePolicy, QFileDialog, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QLineEdit, QSizePolicy, QFileDialog, QVBoxLayout, QWidget, QSpinBox, QTimeEdit
+from .productivity import Editor
 from .common import Card, button, label, row, duration, set_checked
 
 
@@ -50,9 +51,54 @@ class Trend(QWidget):
             painter.drawPolyline(points)
 
 
+class ReportSettings(Editor):
+    def __init__(self, panel):
+        super().__init__(panel, '主动汇报')
+        cfg = panel.options
+        self.minutes = QSpinBox()
+        self.epochs = QSpinBox()
+        for key, control, title, limit, suffix in (
+                ('minutes', self.minutes, '按时间', 1440, ' 分钟'),
+                ('epochs', self.epochs, '按进度', 1000000, ' Epoch')):
+            control.setRange(0, limit)
+            control.setSpecialValueText('关闭')
+            control.setSuffix(suffix)
+            control.setValue(cfg.get(key, 0))
+            self.form.addRow(title, control)
+        self.daily = QCheckBox('每日简报')
+        self.time = QTimeEdit()
+        self.time.setDisplayFormat('HH:mm')
+        self.time.setTime(QTime.fromString(cfg.get('daily') or '08:30', 'HH:mm'))
+        self.daily.toggled.connect(self.time.setEnabled)
+        self.daily.setChecked(bool(cfg.get('daily')))
+        self.time.setEnabled(self.daily.isChecked())
+        self.form.addRow(row(self.daily, self.time))
+        self.flags = {}
+        for key, title in [('breakthroughs', '刷新最佳成绩或超过可比基准'),
+                           ('anomalies', '异常数值、梯度或损失变化'),
+                           ('quiet', '全屏或专注时延迟普通汇报')]:
+            box = QCheckBox(title)
+            box.setChecked(cfg.get(key, True))
+            self.flags[key] = box
+            self.form.addRow(box)
+        self.form.addRow(label('适用于已开启提醒的任务。将间隔调为 0 可关闭对应汇报。', 'muted'))
+        self.save_button.clicked.connect(self._save)
+
+    def _save(self):
+        cfg = {key: box.isChecked() for key, box in self.flags.items()}
+        cfg.update(minutes=self.minutes.value(), epochs=self.epochs.value(),
+                   daily=self.time.time().toString('HH:mm') if self.daily.isChecked() else '')
+        self.submit('research.reports', cfg)
+
+
 class JobCard(Card):
-    def __init__(self, owner):
+    def __init__(self, panel):
         super().__init__()
+        owner = panel.owner
+        self.edit = button('实验设置', 'settings')
+        self.edit.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.edit.clicked.connect(lambda: panel.open_settings(self.key))
+        self.goal = label('', 'eyebrow')
         self.owner = owner
         self.file = label('', 'cardTitle')
         self.file.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -62,7 +108,17 @@ class JobCard(Card):
         self.metrics = label()
         self.status = label('', 'muted')
         self.remote = label()
-        self.layout.addWidget(row(self.file, self.stop))
+        self.layout.addWidget(row(self.file, self.edit, self.stop))
+        self.layout.addWidget(self.goal)
+        self.best = label('', 'muted')
+        self.warning = label('', 'error')
+        self.warning.setStyleSheet('color:#c77563')
+        self.copy_best = button('复制权重路径', 'folder')
+        self.copy_best.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.copy_best.clicked.connect(lambda: owner.dispatch('research.copy_best', {'id': self.key}, self.copy_best))
+        self.best_row = row(self.best, self.copy_best)
+        self.layout.addWidget(self.best_row)
+        self.layout.addWidget(self.warning)
         self.layout.addWidget(self.status)
         self.layout.addWidget(self.remote)
         self.layout.addWidget(self.metrics)
@@ -76,8 +132,38 @@ class JobCard(Card):
     def display(self, job):
         self.key = job['id']
         self.stop.setEnabled(not self.owner.is_pending(self.stop))
-        origin = job.get('remote') or '本地'
-        self.file.setText(f"{origin}  ·  {job['filename']}")
+        origin = job.get('remote') or ('推送' if job.get('push') else '本地')
+        cfg = job.get('config', {})
+        title = cfg.get('name') or job['filename']
+        self.file.setText(f"{origin}  ·  {title}")
+        self.file.setToolTip(job['filename'])
+        goal = job.get('goal', {})
+        metric = goal.get('metric', '')
+        if goal.get('value') is not None:
+            metric += f"  {goal['value']:.7g}{goal.get('unit', '')}"
+            if goal.get('epoch') is not None:
+                metric += f"  ·  E{goal['epoch']}"
+            if goal.get('step') is not None:
+                metric += f"  ·  Step {goal['step']}"
+            if job['log'].get('error') or job['log'].get('stale'):
+                metric = '上次记录  ·  ' + metric
+        self.goal.setText('  ·  '.join(filter(None, (metric, goal.get('summary')))))
+        self.goal.setVisible(bool(self.goal.text()))
+        analysis = job.get('analysis', {})
+        best = analysis.get('best', {})
+        self.best_row.setVisible(bool(best))
+        self.copy_best.setVisible(bool(best.get('saved')))
+        if best:
+            info = [f"最佳  {best['value']:.7g}{goal.get('unit','')}"]
+            for axis, prefix in [('epoch', 'E'), ('step', 'Step ')]:
+                if best.get(axis) is not None:
+                    info.append(prefix + str(best[axis]))
+            gap = analysis.get('gap', '').split(' · ')[0]
+            if gap:
+                info.append(gap)
+            self.best.setText('  ·  '.join(info))
+        self.warning.setText(analysis.get('anomaly', ''))
+        self.warning.setVisible(bool(self.warning.text()))
         log = job['log']
         self.remote.setVisible(bool(log.get('gpu')))
         if log.get('gpu'):
@@ -110,6 +196,9 @@ class ResearchPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
+        self._editors = []
+        self.jobs = {}
+        self.formats = []
         gpu = Card('本机显卡')
         self.enabled = QCheckBox('监测 NVIDIA 显卡')
         self.enabled.toggled.connect(lambda v: owner.dispatch('research.gpu', {'enabled': v}, self.enabled))
@@ -118,13 +207,25 @@ class ResearchPanel(QWidget):
         self.chart = Trend()
         for item in (self.enabled, self.values, self.chart, self.stamp):
             gpu.layout.addWidget(item)
-        layout.addWidget(gpu)
 
-        training = Card('训练监视')
+        training = Card('实验与任务')
+        self.options = {}
+        self.compare = button('曲线对比', 'chart')
+        self.compare.clicked.connect(lambda: owner.dispatch('research.compare', {}, self.compare))
+        self.report = button('主动汇报', 'settings')
+        self.report.clicked.connect(lambda: ReportSettings(self).open())
+        self.patch = button('生成日志补丁')
+        self.patch.clicked.connect(self._patch)
+        training.layout.addWidget(row(self.compare, self.report, self.patch))
+        self.digest = label('', 'muted')
+        training.layout.addWidget(self.digest)
         self.choose = button('添加日志', 'folder', True)
         self.choose.clicked.connect(self._choose)
         remote = button('远程 SSH', 'chart')
         remote.setCheckable(True)
+        self.desktop = QCheckBox('在桌面显示训练进度，悬停查看曲线')
+        self.desktop.toggled.connect(lambda v: owner.dispatch('research.desktop', {'enabled': v}, self.desktop))
+        training.layout.addWidget(self.desktop)
         training.layout.addWidget(row(self.choose, remote))
         self.alias = QLineEdit()
         self.alias.setPlaceholderText('SSH 配置中的 Host 别名')
@@ -138,17 +239,43 @@ class ResearchPanel(QWidget):
             remote.toggled.connect(item.setVisible)
             training.layout.addWidget(item)
         training.layout.addWidget(label(
-            '本次运行可同时监视 4 份 UTF-8 日志。本地每 2 秒采样，完成、失败或 10 分钟未更新时提醒。', 'muted'))
+            '最多同时监视 4 个实验。支持文本、JSON、JSONL、CSV、TSV 和 TensorBoard。添加后可在「实验设置 → DeepSeek 接入」粘贴代码自动识别。', 'muted'))
+        self.listen = QCheckBox('本机接收 Python / HTTP 任务')
+        self.listen.toggled.connect(lambda v: owner.dispatch('research.listen', {'enabled': v}, self.listen))
+        self.copy_token = button('复制令牌')
+        self.copy_token.clicked.connect(lambda: owner.dispatch('research.copy_token', {}, self.copy_token))
+        training.layout.addWidget(row(self.listen, self.copy_token))
+        self.guide = label('', 'muted')
+        self.guide.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        training.layout.addWidget(self.guide)
         layout.addWidget(training)
-        self.cards = [JobCard(owner) for _ in range(4)]
+        self.cards = [JobCard(self) for _ in range(4)]
         self.stop, self.metrics = self.cards[0].stop, self.cards[0].metrics
         for card in self.cards:
             card.hide()
             layout.addWidget(card)
+        layout.addWidget(gpu)
         layout.addStretch()
 
+    def _patch(self):
+        from .training_assistant import Assistant
+        Assistant(parent=self).open()
+
+    def open_settings(self, job_id):
+        if self._editors:
+            self._editors[-1].raise_()
+            return
+        job = self.jobs.get(job_id)
+        if job is None:
+            self.owner.toast('监视已结束，请重新选择实验。', True)
+            return
+        from .training_settings import TrainingSettings
+        TrainingSettings(self, job, self.formats).present()
+
     def _choose(self):
-        path, _ = QFileDialog.getOpenFileName(self, '选择训练日志', '', '训练日志 (*.log *.txt *.jsonl *.out)')
+        path, _ = QFileDialog.getOpenFileName(
+            self, '选择训练日志', '', '训练日志 (*.log *.txt *.json *.jsonl *.out *.csv *.tsv events.out.tfevents.*);;'
+            'TensorBoard (events.out.tfevents.*)')
         if path:
             self.owner.dispatch('research.watch', {'path': path}, self.choose)
 
@@ -158,6 +285,20 @@ class ResearchPanel(QWidget):
 
     def update_snapshot(self, s):
         data = s.get('research', {})
+        self.options = data.get('reports', {})
+        self.digest.setText(data.get('digest', ''))
+        self.digest.setVisible(bool(self.digest.text()))
+        receiving = data.get('receiving', False)
+        if not self.owner.is_pending(self.listen):
+            set_checked(self.listen, receiving)
+        self.copy_token.setVisible(receiving)
+        self.guide.setVisible(receiving)
+        self.guide.setText(data.get('ingress_error') or
+                           '127.0.0.1:18769/v1/events  ·  将令牌设为训练进程的 XIAOXI_TOKEN。关闭接收或重启后失效。')
+        self.compare.setEnabled(bool(data.get('jobs')) and not self.owner.is_pending(self.compare))
+        if not self.owner.is_pending(self.desktop):
+            set_checked(self.desktop, data.get('desktop', True))
+        self.formats = data.get('formats', [])
         if not self.owner.is_pending(self.enabled):
             set_checked(self.enabled, data.get('gpu_enabled', False))
         gpu = data.get('gpu', {})
@@ -168,6 +309,12 @@ class ResearchPanel(QWidget):
         jobs = data.get('jobs', [])
         if not jobs and data.get('watching'):
             jobs = [dict(id='log', filename=data.get('filename', ''), log=data['log'])]
+        self.jobs = {job['id']: job for job in jobs}
+        for editor in self._editors[:]:
+            if editor.job_id not in self.jobs:
+                editor.reject()
+            else:
+                editor.refresh_keys(self.jobs[editor.job_id])
         for i, card in enumerate(self.cards):
             card.setVisible(i < len(jobs))
             if i < len(jobs):
