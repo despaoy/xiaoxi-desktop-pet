@@ -1,6 +1,6 @@
 import unittest
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -28,6 +28,8 @@ class TrainingCompareTests(unittest.TestCase):
 
     def setUp(self):
         self.dialog = CompareDialog(jobs())
+        # grab() tests run without exec(), so Qt cannot drain WA_DeleteOnClose on its own.
+        self.addCleanup(self.qt.sendPostedEvents, None, QEvent.DeferredDelete)
         self.addCleanup(self.dialog.close)
         self.dialog.grab()
 

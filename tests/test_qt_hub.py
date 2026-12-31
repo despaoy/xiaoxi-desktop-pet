@@ -79,6 +79,23 @@ class HubIntegrationTests(unittest.TestCase):
 
     def actions(self,name): return [m for m in self.sent if m['action']==name]
 
+    def test_workbench_constructs_panels_only_on_entry(self):
+        w = self.window
+        bench = w.page_widgets['workbench']
+        self.assertFalse(any(bench.panels.values()))
+        self.assertFalse(w.watchdog.isActive())
+        self.page('workbench')
+        self.assertEqual([k for k, panel in bench.panels.items() if panel], ['presence'])
+        bench.open_metric('research')
+        current = bench.panels['research']
+        bench.select(0)
+        bench.open_metric('research')
+        self.assertIs(bench.panels['research'], current)
+        key = w.dispatch('research.desktop', {'enabled': False})
+        self.assertTrue(w.watchdog.isActive())
+        w.apply_result(dict(id=key, ok=True))
+        self.assertFalse(w.watchdog.isActive())
+
     def test_research_editor_survives_navigation_and_receives_new_keys(self):
         bench = self.page('workbench')
         snapshot = self.backend.snapshot()

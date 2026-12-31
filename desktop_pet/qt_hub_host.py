@@ -60,18 +60,20 @@ def run(connection, motion_dir=None):
                     elif kind == 'result':
                         window.apply_result(message)
                     elif kind == 'show':
-                        if message.get('page'):
+                        editor = message.get('editor')
+                        research = isinstance(editor, str) and editor.startswith('research:')
+                        if research:
+                            window.select_page('workbench', tool='research')
+                        elif editor in ('reminder', 'todo'):
+                            window.select_page('focus')
+                        elif message.get('page'):
                             window.select_page(message['page'])
                         window.restore()
                         timer.setInterval(40)
-                        editor = message.get('editor')
-                        if isinstance(editor, str) and editor.startswith('research:'):
-                            window.select_page('workbench')
-                            page = window.page_widgets['workbench']
-                            page.open_metric('research')
-                            page.panels['research'].open_settings(editor.partition(':')[2])
+                        if research:
+                            panel = window.page_widgets['workbench'].panels['research']
+                            panel.open_settings(editor.partition(':')[2])
                         elif editor in ('reminder', 'todo'):
-                            window.select_page('focus')
                             page = window.page_widgets['focus']
                             if page._editors:
                                 page._editors[-1].raise_()

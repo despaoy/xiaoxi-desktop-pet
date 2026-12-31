@@ -1,6 +1,7 @@
 """Training watchers. Workers return immutable samples; only summaries cross the hub pipe."""
 import csv
 from datetime import datetime
+from itertools import islice
 import logging
 import os
 from pathlib import Path
@@ -10,11 +11,9 @@ import subprocess
 import threading
 import time
 
-from . import log_source
 from .log_parser import parser_names
-from .training_analysis import analyze
-from .training_goals import evaluate, validate_config
-from .training_records import bounded, decode
+from .project_watch import ProjectWatch
+from .training_goals import evaluate, latest_observations, validate_config
 from .training_reports import TrainingReports
 
 
@@ -87,10 +86,6 @@ def _estimate(log, previous):
 _STALE = 600
 
 
-def _stale(log):
-    return not log.get('status') and 'timestamp' in log and time.time() - log['timestamp'] >= _STALE
-
-
 def _summary(log, records, config):
     if not records:
         return
@@ -127,15 +122,42 @@ def _progress(log, active, config, previous):
         _estimate(log, previous)
 
 
-def _collect(job):
+def _collect_host(jobs):
+    from . import log_source
+    sources = [(j['path'], j.get('sample', {})) for j in jobs]
+    samples = log_source.sample_many(jobs[0]['remote'], sources)
+    results = []
+    for job, sample in zip(jobs, samples, strict=True):
+        try:
+            results.append(_collect(job, sample))
+        except Exception:
+            logging.exception('Training log parser failed')
+            results.append({'error': '解析异常，请检查日志格式。'})
+    return results
+
+
+def _trend(active, goal, config):
+    """Cache the displayed metric on collection only. Missing observations are sparse, invalid ones break the line."""
+    metric = goal['metric']
+    if not metric:
+        return []
+    samples = latest_observations(active, metric, config['scale'])
+    return [value for _, value in islice(samples, 32)][::-1]
+
+
+def _collect(job, sample=None):
     """Read-only worker. Do not capture application or widget references."""
     previous = job.get('sample', {})
-    sample = log_source.sample(job['path'], job['remote'], previous)
+    if sample is None:
+        from . import log_source
+        sample = log_source.sample(job['path'], job['remote'], previous)
     if 'error' in sample:
         return sample
     config = job['config']
     if previous and (sample is previous or all(previous.get(k) == v for k, v in sample.items() if k != 'gpu')):
         return {'unchanged': True, 'gpu': sample.get('gpu')}
+    from .training_analysis import analyze
+    from .training_records import bounded, decode
     sample = sample.copy()
     try:
         records, start = decode(sample, config, Path(job['path']), previous, job['records'], _TERMINAL)
@@ -160,7 +182,14 @@ def _collect(job):
     keys = list(dict.fromkeys(k for r in reversed(active) for k in r['values']))[:128]
     goal = evaluate(active, config)
     analysis = analyze(active, config, goal=goal, previous=job.get('analysis') if same_run else None)
-    return dict(sample=sample, records=records, log=log, keys=keys, goal=goal, analysis=analysis)
+    return dict(sample=sample, records=records, log=log, keys=keys, goal=goal, analysis=analysis,
+                trend=_trend(active, goal, config))
+
+
+def _show_dialog(dialog):
+    dialog.showNormal()
+    dialog.raise_()
+    dialog.activateWindow()
 
 
 class Research:
@@ -169,6 +198,9 @@ class Research:
         self.enabled = bool(app.store.get('research.gpu', False))
         self.gpu = {}
         self.jobs = {}
+        self.archive_enabled = app.store.get('research.archive', False) is True
+        self.archive = self.library = self.project_dialog = None
+        self.projects = ProjectWatch(self)
         self.reports = TrainingReports(app)
         self.ingress = self.compare = None
         self._token = ''
@@ -184,28 +216,36 @@ class Research:
         if isinstance(saved, list) and not getattr(app, 'smoke', False):
             for item in saved[:4]:
                 try:
-                    self._add(item['path'], item['alias'], item['config'])
+                    key = self._add(item['path'], item['alias'], item['config'])
+                    if item.get('paused') is True and item['alias']:
+                        self.jobs[key]['paused'] = True
                 except (KeyError, ValueError, TypeError):
                     logging.warning('Invalid training source configuration, not started')
 
     def _submit(self, key, func, *args):
-        version = self._versions[key]
-        self._pending.add(key)
+        batch = isinstance(key, tuple)
+        keys = key if batch else (key,)
+        versions = [(k, self._versions[k]) for k in keys]
+        self._pending.update(keys)
 
         def work():
             try:
                 result = func(*args)
+                results = result if batch else [result]
             except Exception:
                 logging.error('Training worker failed: %s', key)
-                result = {'error': '采集异常，将自动重试。'}
-            self._results.put((key, version, result))
+                results = [{'error': '采集异常，将自动重试。'}] * len(keys)
+            for (k, version), item in zip(versions, results, strict=True):
+                self._results.put((k, version, item))
 
-        threading.Thread(target=work, daemon=True, name='xiaoxi-' + key).start()
+        threading.Thread(target=work, daemon=True, name='xiaoxi-' + keys[0]).start()
 
     def tick(self, now):
-        if self._closed:
+        # No work when all monitors are off. Drain late results after stop, and
+        # keep discovery, HTTP and local telemetry independent of the job count.
+        if self._closed or not (self.jobs or self.enabled or self.ingress or self.projects.root or self._pending):
             return
-        while True:
+        while self._pending:
             try:
                 key, version, result = self._results.get_nowait()
             except queue.Empty:
@@ -226,20 +266,50 @@ class Research:
                     if first['load'].isdigit():
                         result['history'] = (history + [int(first['load'])])[-60:]
             else:
-                self._apply(self.jobs[key], result)
+                job = self.jobs[key]
+                self._apply(job, result)
+                if job['remote']:
+                    if job.get('fault'):
+                        failures = min(3, job.get('failures', 0) + 1)
+                        job['failures'] = failures
+                        self._next[key] = time.monotonic() + 30 * 2**(failures-1)
+                    else:
+                        job.pop('failures', None)
+        if self.projects.root:
+            self.projects.tick()
         if self.ingress:
             self._receive()
-        self.reports.tick(self.jobs, now)
+
         t = time.monotonic()
         if self.enabled and 'gpu' not in self._pending and t >= self._next['gpu']:
             self._next['gpu'] = t + (30 if self.gpu.get('error') else 5)
             self._submit('gpu', read_gpu)
-        for key, job in self.jobs.items():
-            if key in self._pending or t < self._next[key]:
+        if not self.jobs:
+            return
+        active = {k: j for k, j in self.jobs.items() if not j.get('paused')}
+        self.reports.tick(active, now)
+        hosts = {}
+        for key, job in active.items():
+            if key in self._pending:
                 continue
-            host = job['remote']
-            self._next[key] = t + (30 if job.get('fault') else 10 if host else 2)
-            self._submit(key, _collect, job.copy())
+            if job['remote']:
+                hosts.setdefault(job['remote'].casefold(), []).append(key)
+            elif t >= self._next[key]:
+                self._next[key] = t + (30 if job.get('fault') else 2)
+                self._submit(key, _collect, job.copy())
+        for group in hosts.values():
+            due = [k for k in group if t >= self._next[k]]
+            if not due:
+                continue
+            # Align healthy sources on one clock. Failed paths keep their own backoff.
+            if any(not self.jobs[k].get('fault') for k in due):
+                due.extend(k for k in group if k not in due and not self.jobs[k].get('fault'))
+            for k in due:
+                self._next[k] = t + 10
+            if len(due) == 1:
+                self._submit(due[0], _collect, self.jobs[due[0]].copy())
+            else:
+                self._submit(tuple(due), _collect_host, [self.jobs[k].copy() for k in due])
         self._sync()
 
     def _capacity(self, server):
@@ -289,14 +359,14 @@ class Research:
             from desktop_pet.training_compare import CompareDialog
             self.compare = CompareDialog(self._jobs(True))
             self.compare.finished.connect(lambda *_: setattr(self, 'compare', None))
-        self.compare.showNormal()
-        self.compare.raise_()
-        self.compare.activateWindow()
+        _show_dialog(self.compare)
 
     def _sync(self):
+        details = None
         if self.compare is not None:
             if self.jobs:
-                self.compare.set_jobs(self._jobs(True))
+                details = self._jobs(True)
+                self.compare.set_jobs(details)
             else:
                 self.compare.close()
         if getattr(self.app, 'smoke', True) or not hasattr(self.app, 'qt'):
@@ -309,7 +379,9 @@ class Research:
             self._dock.close()
             self._dock = None
         if self._dock is not None:
-            self._dock.sync(self._jobs(details=True) if visible else [], bool(visible))
+            if visible and details is None:
+                details = self._jobs(True)
+            self._dock.sync(details if visible else [], visible)
 
     def _apply(self, job, result):
         job.pop('unparsed', None)
@@ -322,8 +394,8 @@ class Research:
             return
         job.pop('fault', None)
         if result.get('unchanged'):
-            if result.get('gpu'):
-                job['log']['gpu'] = gpu_data(result['gpu'])
+            if job.get('remote'):
+                job['log']['gpu'] = gpu_data(result['gpu']) if result.get('gpu') else {}
             self._update(job, job['log'])
             return
         previous = job['goal']
@@ -339,15 +411,16 @@ class Research:
             job['stale'] = False
         job.update(result)
         self._update(job, log)
+        self._archive(job)
         if (initialized and job['config']['alerts'] and goal['met'] and not previous.get('met')
-                and not _stale(log) and not log.get('status') and not log.get('error')):
+                and not job.get('stale') and not log.get('status') and not log.get('error')):
             label = job['config']['name'] or job['filename']
             self.reports.notify(job, f"{label} · {goal['metric']} {goal['value']:.7g}{goal['unit']}，{goal['summary']}", 'target')
 
     def _update(self, job, result):
         old, job['log'] = job['log'], result
         status = result.get('status')
-        stale = _stale(result)
+        stale = not status and 'timestamp' in result and time.time() - result['timestamp'] >= _STALE
         prior, job['stale'] = job.get('stale'), stale
         if (not old and 'task_id' not in job) or not job.get('config', {}).get('alerts', True):
             return
@@ -361,27 +434,41 @@ class Research:
         self.reports.notify(job, f'{label} · {message}', status)
 
     def _jobs(self, details=False):
+        if not self.jobs:
+            return []
         jobs = []
+        now = time.time()
         for key, job in self.jobs.items():
-            log = {k: v for k, v in job['log'].items() if k not in ('anchor', 'pace')}
+            log = job['log'].copy()
+            log.pop('anchor', None)
+            log.pop('pace', None)
             if 'timestamp' in log:
-                log['age'] = max(0, int(time.time() - log['timestamp']))
-                log['stale'] = _stale(log)
+                log['age'] = max(0, int(now - log['timestamp']))
+                log['stale'] = not log.get('status') and log['age'] >= _STALE
                 if log['stale']:
                     log.pop('eta', None)
             goal = job['goal']
-            if job.get('fault'):
+            if job.get('paused'):
+                log['paused'] = True
+                for field in ('eta', 'gpu', 'stale'):
+                    log.pop(field, None)
+                goal = dict(goal, met=None, summary='采集已暂停，保留上次数据')
+            elif job.get('fault'):
                 log['error'] = job['fault']
                 log.pop('eta', None)
                 goal = dict(goal, met=None, summary='采集失败，数据冻结')
-            item = dict(id=key, filename=job['filename'], remote=job['remote'], log=log,
+            item = dict(id=key, paused=bool(job.get('paused')), filename=job['filename'], remote=job['remote'], log=log,
                         goal=goal, config=job['config'], keys=job['keys'])
             a = job.get('analysis', {})
-            best = dict(a.get('best') or {})
+            best = (a.get('best') or {}).copy()
             if not details:
                 best['saved'] = bool(best.pop('checkpoint', ''))
             item['analysis'] = dict(a, best=best if 'value' in best else {})
+            if not (job.get('paused') or job.get('fault') or a.get('anomaly')) and job.get('pace_warning'):
+                item['analysis']['anomaly'] = job['pace_warning']
             item['push'] = 'task_id' in job
+            if not details and job.get('trend'):
+                item['trend'] = job['trend']
             if not details and 'trial' in job:
                 item['trial'] = job['trial']
             if details:
@@ -391,30 +478,95 @@ class Research:
 
     def snapshot(self):
         return dict(gpu_enabled=self.enabled, gpu=self.gpu, jobs=self._jobs(),
+                    project_status=self.projects.status, templates=list(self.projects.templates),
+                    archive_enabled=self.archive_enabled, archive_error=self.archive.error if self.archive else '',
                     desktop=self.desktop, formats=list(parser_names()), receiving=bool(self.ingress),
                     ingress_error=self.ingress_error, reports=self.reports.options, digest=self.reports.digest)
 
     def _add(self, raw, host, config):
+        from . import log_source
         log_source.validate_source(raw, host)
         path = raw if host else Path(raw)
-        if any(j['path'] == path and j['remote'] == host for j in self.jobs.values()):
+        if any(j['path'] == path and j['remote'].casefold() == host.casefold() for j in self.jobs.values()):
             raise ValueError('该日志已在监视中')
         key = next((k for k in ('log', 'log2', 'log3', 'log4') if k not in self.jobs), None)
         if not key:
             raise ValueError('最多同时监视 4 项训练')
         config = validate_config(config)
-        self.jobs[key] = dict(remote=host, path=path, filename=Path(raw).name, log={},
+        paused = bool(host and any(j.get('paused') and j['remote'].casefold() == host.casefold()
+                                   for j in self.jobs.values()))
+        self.jobs[key] = dict(remote=host, paused=paused, path=path, filename=Path(raw).name, log={},
                               config=config, records=[], keys=[], goal=evaluate([], config))
         self._versions[key] = self._versions.get(key, 0) + 1
         self._next[key] = 0
         return key
 
     def _remember(self):
-        saved = [dict(path=str(j['path']), alias=j['remote'], config=j['config'])
+        saved = [dict(path=str(j['path']), alias=j['remote'], config=j['config'], paused=j.get('paused', False))
                  for j in self.jobs.values() if j['config']['remember']]
         self.app.store.set('research.sources', saved)
 
+    def _archive(self, job):
+        if self.archive_enabled and job['records']:
+            if self.archive is None:
+                from .experiment_writer import ExperimentWriter
+                self.archive = ExperimentWriter(self.app.store.directory)
+            self.archive.submit(job)
+
+    def _pause(self, alias, paused):
+        if not isinstance(alias, str) or not alias or type(paused) is not bool:
+            raise ValueError('请指定服务器和采集状态')
+        keys = [k for k, j in self.jobs.items() if j['remote'].casefold() == alias.casefold()]
+        if not keys:
+            raise ValueError('该服务器已停止监视')
+        old = {k: self.jobs[k].get('paused', False) for k in keys}
+        for k in keys:
+            self.jobs[k]['paused'] = paused
+        try:
+            if any(self.jobs[k]['config']['remember'] for k in keys):
+                self._remember()
+        except Exception:
+            for k in keys:
+                self.jobs[k]['paused'] = old[k]
+            raise
+        for k in keys:
+            self._versions[k] += 1
+            self._next[k] = 0
+        self._sync()
+
     def execute(self, command, payload):
+        if command == 'research.project':
+            if self.project_dialog is None:
+                from desktop_pet.project_dialog import ProjectDialog
+                self.project_dialog = ProjectDialog(self)
+                self.project_dialog.finished.connect(lambda *_: setattr(self, 'project_dialog', None))
+            _show_dialog(self.project_dialog)
+            return
+        if command == 'research.pause':
+            return self._pause(payload.get('alias'), payload.get('paused'))
+        if command == 'research.archive':
+            enabled = payload.get('enabled')
+            if type(enabled) is not bool:
+                raise ValueError('请选择是否启用归档')
+            self.app.store.set(command, enabled)
+            self.archive_enabled = enabled
+            if enabled:
+                for job in self.jobs.values():
+                    self._archive(job)
+            elif self.archive:
+                self.archive.close()
+                self.archive = None
+            return
+        if command == 'research.library':
+            if self.library is None:
+                from desktop_pet.experiment_library import ExperimentLibrary
+                from .experiment_store import ExperimentStore
+                self.library = ExperimentLibrary(ExperimentStore(self.app.store.directory))
+                self.library.finished.connect(lambda *_: setattr(self, 'library', None))
+            else:
+                self.library.refresh()
+            _show_dialog(self.library)
+            return
         if command == 'research.listen':
             return self._listen(payload.get('enabled'))
         if command == 'research.copy_token':
@@ -472,8 +624,12 @@ class Research:
                 current = old['records']
                 active = [r for r in current if r['run'] == current[-1]['run']] if not changed else []
                 updated = dict(old, config=config, goal=evaluate(active, config))
-                same = all(config[k] == old['config'][k] for k in ('metric','scale','direction','format','pattern','unit'))
-                updated['analysis'] = analyze(active, config, previous=old.get('analysis') if same else None)
+                same = all(config[k] == old['config'][k] for k in ('metric','scale','direction','format','pattern','unit','split'))
+                from .training_analysis import analyze
+                updated['analysis'] = analyze(active, config, goal=updated['goal'],
+                                              previous=old.get('analysis') if same else None)
+                if not same:
+                    updated['trend'] = _trend(active, updated['goal'], config)
                 updated.pop('trial', None)
                 if changed:
                     updated.update(records=[], log={}, keys=[])
@@ -491,13 +647,21 @@ class Research:
                 except Exception:
                     self.jobs[key] = old
                     raise
+            if command == 'research.configure':
+                self._archive(updated)
             if command == 'research.stop' and self.ingress and 'task_id' in old:
                 self.ingress.release(old['task_id'], mute=True)
         elif command in ('research.watch', 'research.remote'):
             alias = payload.get('alias') if command == 'research.remote' else ''
             if command == 'research.remote' and not alias:
                 raise ValueError('请输入 SSH 主机别名')
-            key = self._add(payload.get('path'), alias, payload.get('config', {}))
+            config = payload.get('config', {})
+            if 'template' in payload:
+                name = payload['template']
+                if not isinstance(name, str) or name not in self.projects.templates:
+                    raise ValueError('模板已移除，请重新选择。')
+                config = self.projects.templates[name]
+            key = self._add(payload.get('path'), alias, config)
             if self.jobs[key]['config']['remember']:
                 try:
                     self._remember()
@@ -510,12 +674,23 @@ class Research:
             raise ValueError('未知科研操作')
         self._versions[key] = self._versions.get(key, 0) + 1
         self._next[key] = 0
+        if command == 'research.stop' and not self.jobs:
+            self.reports.close()
+            self._sync()
         self.tick(datetime.now())
 
     def close(self):
         self._closed = True
         self._listen(False)
         self.reports.close()
+        if self.project_dialog is not None:
+            self.project_dialog.close()
+        self.projects.close()
+        if self.library is not None:
+            self.library.close()
+        if self.archive:
+            self.archive.close()
+            self.archive = None
         if self.compare is not None:
             self.compare.close()
         if self._dock is not None:

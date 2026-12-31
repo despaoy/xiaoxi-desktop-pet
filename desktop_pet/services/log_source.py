@@ -47,14 +47,26 @@ def _local(path, previous):
                 data=data, gpu='', offset=offset, header=header)
 
 
+def _remote_window(result):
+    if 'error' in result:
+        return result
+    return dict(result, offset=result['size'] - len(result['data']), header=result.get('header', ''))
+
+
+def sample_many(alias, sources):
+    """The previous sample belongs to its own (alias, path), never a neighbouring job."""
+    if not sources:
+        return []
+    if not alias or len(sources) == 1:
+        return [sample(path, alias, previous) for path, previous in sources]
+    return [_remote_window(result) for result in remote_sample.read_many(alias, sources)]
+
+
 def sample(path, alias='', previous=None):
     """Pass the preceding sample of this same source. offset > 0 means a cut prefix."""
     previous = previous or {}
     if alias != '':
-        result = remote_sample.read_remote(alias, path, previous)
-        if 'error' in result:
-            return result
-        return dict(result, offset=result['size'] - len(result['data']), header=result.get('header', ''))
+        return _remote_window(remote_sample.read_remote(alias, path, previous))
     try:
         path = os.fspath(path)
         validate_source(path)

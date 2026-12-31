@@ -27,9 +27,9 @@ class TrainingSettingsTests(TestCase):
         self.other = dict(id='log2', remote='lab', filename='b.log', log={},
                           config=dict(name='分割', metric='val/F1', unit='%', scale=100),
                           goal=dict(metric='val/F1', value=0, epoch=8, unit='%', summary='距目标 1 个百分点'))
-        self.panel = self.page.panels['research']
         self.snapshot([self.job, self.other])
         self.page.open_metric('research')
+        self.panel = self.page.panels['research']
 
     def tearDown(self):
         for editor in self.panel._editors[:]:

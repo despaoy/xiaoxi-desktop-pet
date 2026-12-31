@@ -187,3 +187,41 @@ class TrainingReportsTests(TestCase):
         self.tick(2)
         self.assertIn('最佳 81%', self.body())
         self.assertIn('训练损失突增', self.body())
+
+    def test_speed_requires_sustained_increase_and_resets_on_disconnect(self):
+        log = self.job['log']
+        log['timestamp'] = 10
+        self.tick()
+        for i in range(7):
+            log['metrics']['epoch'] = f'{12 + i*2}/100'
+            log['timestamp'] += 10 if i < 5 else 24
+            self.app.notify.assert_not_called()
+            self.tick()
+        self.assertIn('耗时', self.body())
+        self.tick()
+        self.app.notify.assert_called_once()
+        self.job['fault'] = 'disconnected'
+        self.tick()
+        self.assertFalse(self.job.get('pace_warning'))
+        del self.job['fault']
+        log['timestamp'] += 600
+        self.tick()
+        self.assertFalse(self.job.get('pace_warning'))
+
+    def test_memory_once_per_alias_ignores_physical_devices_and_lost_access(self):
+        self.job['remote'] = 'LAB'
+        self.jobs['log2'] = dict(experiment(), remote='lab')
+        for i, used in enumerate((1024, 1050, 1024, 4096, 4160, 4800)):
+            for job in self.jobs.values():
+                job['log']['gpu'] = dict(time=str(i), devices=[dict(index='user', used=str(used))])
+            if i < 5:
+                self.app.notify.assert_not_called()
+            self.tick()
+            self.tick()
+        self.app.notify.assert_called_once()
+        self.assertIn('账户可见显存', self.body())
+        self.assertNotIn('A ·', self.body())
+        for job in self.jobs.values():
+            job['log']['gpu'] = dict(time='6', devices=[dict(index='0', used='18000')])
+        self.tick()
+        self.assertFalse(self.service._hosts)

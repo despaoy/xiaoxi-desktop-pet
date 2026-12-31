@@ -1,15 +1,16 @@
 """Training and GPU overview with on-demand connection and reporting controls."""
 from PySide6.QtCore import QPointF, Qt, QTime
 from PySide6.QtGui import QPainter, QPen, QPolygonF, QColor
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QLineEdit, QProgressBar, QSizePolicy,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QLineEdit, QProgressBar, QSizePolicy,
                                QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
 from .productivity import Editor
+from .server_overview import ServerOverview, personal_memory
 from .common import Card, button, label, row, duration, set_checked
 
 
 def attention_count(jobs):
     return sum(bool(j['log'].get('error') or j['log'].get('stale') or j['log'].get('status') == 'failed'
-                    or j.get('analysis', {}).get('anomaly')) for j in jobs)
+                    or j.get('analysis', {}).get('anomaly')) for j in jobs if not j.get('paused'))
 
 
 def _unit(value, unit):
@@ -19,6 +20,9 @@ def _unit(value, unit):
 def gpu_text(data):
     if not data.get('devices'):
         return data.get('error', '正在读取显卡…')
+    memory = personal_memory(data)
+    if memory:
+        return memory
     lines = []
     for d in data['devices']:
         load = _unit(d['load'], '%')
@@ -123,7 +127,6 @@ class JobCard(Card):
         self.more = button('详情')
         self.more.setCheckable(True)
         self.more.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.remote = label()
         self.layout.addWidget(row(self.file, self.percent, self.edit, self.more))
         self.layout.addWidget(self.progress)
         self.layout.addWidget(self.goal)
@@ -139,7 +142,7 @@ class JobCard(Card):
         self.details = QWidget()
         detail_layout = QVBoxLayout(self.details)
         detail_layout.setContentsMargins(0, 2, 0, 0)
-        for control in (self.metrics, self.best, self.remote, row(self.copy_best, self.stop)):
+        for control in (self.metrics, self.best, row(self.copy_best, self.stop)):
             detail_layout.addWidget(control)
         self.layout.addWidget(self.details)
         self.details.hide()
@@ -163,7 +166,7 @@ class JobCard(Card):
                 metric += f"  ·  E{goal['epoch']}"
             if goal.get('step') is not None:
                 metric += f"  ·  Step {goal['step']}"
-            if job['log'].get('error') or job['log'].get('stale'):
+            if job.get('paused') or job['log'].get('error') or job['log'].get('stale'):
                 metric = '上次记录  ·  ' + metric
         self.goal.setText('  ·  '.join(filter(None, (metric, goal.get('summary')))))
         self.goal.setVisible(bool(self.goal.text()))
@@ -183,9 +186,6 @@ class JobCard(Card):
         self.warning.setText(analysis.get('anomaly', ''))
         self.warning.setVisible(bool(self.warning.text()))
         log = job['log']
-        self.remote.setVisible(bool(log.get('gpu')))
-        if log.get('gpu'):
-            self.remote.setText(gpu_text(log['gpu']))
         values = log.get('metrics', {})
         parts = [f'{k.title()}  {values[k]}' for k in ('epoch', 'step', 'iter', 'loss', 'acc') if k in values]
         self.metrics.setText('     '.join(parts) or '等待训练指标')
@@ -204,11 +204,15 @@ class JobCard(Card):
             if key in values:
                 details.append(f'{caption} {values[key]}')
                 break
-        if 'eta' in log:
+        if 'eta' in log and not job.get('paused'):
             details.append('剩余 ' + duration(log['eta']))
         elif log.get('time'):
             details.append(log['time'])
-        self.status.setText(log.get('error') or '   ·   '.join(details))
+        if job.get('paused'):
+            details[1] = '采集已暂停'
+        elif log.get('error'):
+            details = [origin, log['error']]
+        self.status.setText('   ·   '.join(details))
 
 
 class ResearchPanel(QWidget):
@@ -221,14 +225,17 @@ class ResearchPanel(QWidget):
         self._editors = []
         self.jobs = {}
         self.formats = []
-        gpu = Card('本机显卡')
+        self.more = button('更多设置', 'settings')
+        self.more.setCheckable(True)
+        self.more.setToolTip('自动归档、Python / HTTP 接收和本机显卡')
+        self.advanced = Card(spacing=10)
+        self.advanced.hide()
+        self.more.toggled.connect(self.advanced.setVisible)
         self.enabled = QCheckBox('监测 NVIDIA 显卡')
         self.enabled.toggled.connect(lambda v: owner.dispatch('research.gpu', {'enabled': v}, self.enabled))
         self.values = label()
         self.stamp = label('', 'muted')
         self.chart = Trend()
-        for item in (self.enabled, self.values, self.chart, self.stamp):
-            gpu.layout.addWidget(item)
 
         self.count = label('', 'cardTitle')
         self.count.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -238,53 +245,73 @@ class ResearchPanel(QWidget):
         self.add.toggled.connect(training.setVisible)
         training.hide()
         self._initial = True
+        self._templates = []
         self.options = {}
         self.compare = button('曲线对比', 'chart')
         self.compare.clicked.connect(lambda: owner.dispatch('research.compare', {}, self.compare))
-        self.report = button('主动汇报', 'settings')
+        self.report = button('主动汇报', 'bell')
         self.report.clicked.connect(lambda: ReportSettings(self).open())
+        self.library = button('实验库', 'history')
+        self.library.clicked.connect(lambda: owner.dispatch('research.library', {}, self.library))
         self.patch = button('生成日志补丁')
         self.patch.clicked.connect(self._patch)
-        for control in (self.add, self.compare, self.report):
+        for control in (self.add, self.compare, self.library, self.report, self.more):
             control.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        layout.addWidget(row(self.count, self.compare, self.report, self.add))
+        layout.addWidget(row(self.count, self.compare, self.library, self.add))
         self.digest = label('', 'muted')
-        layout.addWidget(self.digest)
         self.choose = button('本地日志', 'folder')
         self.choose.clicked.connect(self._choose)
-        remote = button('远程 SSH', 'chart')
+        self.remote = remote = button('远程 SSH', 'terminal')
         remote.setCheckable(True)
-        self.desktop = QCheckBox('在桌面显示训练进度，悬停查看曲线')
+        self.desktop = QCheckBox('桌面进度条')
+        self.desktop.setToolTip('在桌面显示训练进度，悬停查看曲线')
         self.desktop.toggled.connect(lambda v: owner.dispatch('research.desktop', {'enabled': v}, self.desktop))
-        training.layout.addWidget(row(self.choose, remote, self.patch))
+        self.project = button('项目接入', 'folder')
+        self.project.clicked.connect(lambda: owner.dispatch('research.project', {}, self.project))
+        training.layout.addWidget(row(self.project, self.choose, remote))
+        self.project_status = label('', 'muted')
+        layout.addWidget(self.project_status)
         self.alias = QLineEdit()
         self.alias.setPlaceholderText('SSH 配置中的 Host 别名')
         self.path = QLineEdit()
         self.path.setPlaceholderText('Linux 日志绝对路径，例如 /data/run.log')
+        self.template = QComboBox()
+        self.template.setAccessibleName('远程日志模板')
+        self.template.addItem('自动识别 · 不使用模板')
         self.connect_button = button('开始远程监视', 'chart')
         self.connect_button.clicked.connect(self._watch_remote)
-        for item in (self.alias, self.path, self.connect_button,
-                     label('需要已信任的免密 SSH 和远端 Python 3。每 10 秒读取显卡与日志末尾。', 'muted')):
+        for item in (self.alias, self.path, self.template, self.connect_button,
+                     label('使用已信任的免密 SSH 和 Python 3。每 10 秒只读日志末尾和当前账户的计算进程显存。', 'muted')):
             item.hide()
             remote.toggled.connect(item.setVisible)
             training.layout.addWidget(item)
-        training.layout.addWidget(label(
-            '支持文本、表格、JSON(L) 和 TensorBoard。添加后可在「实验设置」用 DeepSeek 识别指标。', 'muted'))
-        self.listen = QCheckBox('本机接收 Python / HTTP 任务')
+        self.patch.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        training.layout.addWidget(row(label('支持文本、表格、JSON 和 TensorBoard', 'muted'), self.patch))
+        layout.addWidget(training)
+        layout.addWidget(row(self.desktop, self.report, self.more))
+        self.listen = QCheckBox('接收本机 Python / HTTP 任务')
         self.listen.toggled.connect(lambda v: owner.dispatch('research.listen', {'enabled': v}, self.listen))
         self.copy_token = button('复制令牌')
         self.copy_token.clicked.connect(lambda: owner.dispatch('research.copy_token', {}, self.copy_token))
-        training.layout.addWidget(row(self.listen, self.copy_token))
-        self.guide = label('', 'muted')
+        self.copy_token.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.guide = label('127.0.0.1:18769/v1/events  ·  将令牌设为训练进程的 XIAOXI_TOKEN。关闭接收或重启后失效。', 'muted')
         self.guide.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        training.layout.addWidget(self.guide)
-        layout.addWidget(training)
-        layout.addWidget(self.desktop)
+        self.archive = QCheckBox('自动归档到本机')
+        self.archive.setToolTip('为监视中的任务保存实验记录。关闭后，已有记录仍可在实验库中查看。')
+        self.archive.toggled.connect(lambda v: owner.dispatch('research.archive', {'enabled': v}, self.archive))
+        self.archive_error = label('', 'error')
+        for item in (self.archive, row(self.listen, self.copy_token), self.guide,
+                     self.enabled, self.values, self.chart, self.stamp):
+            self.advanced.layout.addWidget(item)
+        layout.addWidget(self.advanced)
+        layout.addWidget(self.archive_error)
         self.cards = [JobCard(self) for _ in range(4)]
         for card in self.cards:
             card.hide()
             layout.addWidget(card)
-        layout.addWidget(gpu)
+        self.servers = ServerOverview(self)
+        layout.addWidget(self.servers)
+        layout.addWidget(self.digest)
         layout.addStretch()
 
     def _patch(self):
@@ -309,12 +336,32 @@ class ResearchPanel(QWidget):
         if path:
             self.owner.dispatch('research.watch', {'path': path}, self.choose)
 
+    def reuse_host(self, alias):
+        self.add.setChecked(True)
+        self.remote.setChecked(True)
+        self.alias.setText(alias)
+        self.path.selectAll()
+        self.path.setFocus()
+
     def _watch_remote(self):
-        self.owner.dispatch('research.remote', {'alias': self.alias.text().strip(),
-                            'path': self.path.text().strip()}, self.connect_button)
+        payload = dict(alias=self.alias.text().strip(), path=self.path.text().strip())
+        if self.template.currentData():
+            payload['template'] = self.template.currentData()
+        self.owner.dispatch('research.remote', payload, self.connect_button)
 
     def update_snapshot(self, s):
         data = s.get('research', {})
+        names = data.get('templates', [])
+        if names != self._templates:
+            self._templates = list(names)
+            selected = self.template.currentData()
+            self.template.clear()
+            self.template.addItem('自动识别 · 不使用模板')
+            for name in names:
+                self.template.addItem(name, name)
+            self.template.setCurrentIndex(max(0, self.template.findData(selected)))
+        self.project_status.setText(data.get('project_status') or '')
+        self.project_status.setVisible(bool(self.project_status.text()))
         self.options = data.get('reports', {})
         self.digest.setText(data.get('digest', ''))
         self.digest.setVisible(bool(self.digest.text()))
@@ -323,8 +370,7 @@ class ResearchPanel(QWidget):
             set_checked(self.listen, receiving)
         self.copy_token.setVisible(receiving)
         self.guide.setVisible(receiving)
-        self.guide.setText(data.get('ingress_error') or
-                           '127.0.0.1:18769/v1/events  ·  将令牌设为训练进程的 XIAOXI_TOKEN。关闭接收或重启后失效。')
+        self.more.setText('设置 · 接收中' if receiving else '更多设置')
         self.compare.setEnabled(bool(data.get('jobs')) and not self.owner.is_pending(self.compare))
         if not self.owner.is_pending(self.desktop):
             set_checked(self.desktop, data.get('desktop', True))
@@ -332,11 +378,18 @@ class ResearchPanel(QWidget):
         if not self.owner.is_pending(self.enabled):
             set_checked(self.enabled, data.get('gpu_enabled', False))
         gpu = data.get('gpu', {})
-        self.values.setText(gpu_text(gpu) if data.get('gpu_enabled') else '开启后显示负载、显存用量和温度。')
+        self.values.setVisible(bool(data.get('gpu_enabled') and not gpu.get('error')))
+        self.values.setText(gpu_text(gpu) if data.get('gpu_enabled') else '')
         self.stamp.setVisible(bool(gpu.get('time')))
         self.stamp.setText(f"首卡负载  ·  {gpu.get('time', '')} 更新  ·  每 5 秒采样")
         self.chart.show_values(gpu.get('history', []), '首卡负载')
+        if not self.owner.is_pending(self.archive):
+            set_checked(self.archive, data.get('archive_enabled', False))
+        errors = (data.get('archive_error'), data.get('ingress_error'), gpu.get('error'))
+        self.archive_error.setText('\n'.join(filter(None, errors)))
+        self.archive_error.setVisible(bool(self.archive_error.text()))
         jobs = data.get('jobs', [])
+        self.servers.display(jobs)
         if self._initial and 'research' in s:
             self.add.setChecked(not jobs)
             self._initial = False

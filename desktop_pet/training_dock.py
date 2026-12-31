@@ -36,13 +36,15 @@ def _summary(job, colors):
     title = job.get('config', {}).get('name') or job['filename']
     percent = log.get('percent')
     status = {'failed': '训练失败', 'done': '已完成'}.get(log.get('status'))
-    if log.get('error'):
+    if log.get('paused'):
+        status = '已暂停'
+    elif log.get('error'):
         status = '采集异常'
     elif log.get('stale'):
         status = '未更新'
     elif job.get('analysis', {}).get('anomaly') and status != '训练失败':
         status = '指标预警' if not status else '完成 · 预警'
-    color = colors.danger if status and status != '已完成' else job_color(job, colors)
+    color = colors.danger if status and status not in ('已完成', '已暂停') else job_color(job, colors)
     right = status or (f'{percent}%' if percent is not None else '—')
     metrics = log.get('metrics', {})
     progress = next((f'{k.title()} {metrics[k]}' for k in ('epoch', 'step', 'iter') if k in metrics), '')
@@ -262,10 +264,12 @@ class TrainingDock(QWidget):
             row.refresh(_summary(self.jobs[k], self.colors))
         logs = [j.get('log', {}) for j in jobs]
         alerts = sum(bool(log.get('error') or log.get('stale') or log.get('status') == 'failed'
-                          or job.get('analysis', {}).get('anomaly')) for job, log in zip(jobs, logs))
+                          or job.get('analysis', {}).get('anomaly')) for job, log in zip(jobs, logs) if not log.get('paused'))
         title = f'监控 · {len(jobs)} 项'
         if alerts:
             title = f'关注 · {alerts} 项异常'
+        elif all(log.get('paused') for log in logs):
+            title = '采集已暂停'
         elif all(log.get('status') == 'done' for log in logs):
             title = '训练已结束'
         if self.caption != title:
@@ -279,7 +283,7 @@ class TrainingDock(QWidget):
             if (old.get('records') is not job.get('records')
                     or any(old.get(k) != job.get(k) for k in ('goal', 'config', 'filename', 'remote', 'keys'))
                     or old.get('analysis', {}).get('anomaly') != job.get('analysis', {}).get('anomaly')
-                    or any(old['log'].get(k) != job['log'].get(k) for k in ('stale', 'error', 'status'))):
+                    or any(old['log'].get(k) != job['log'].get(k) for k in ('paused', 'stale', 'error', 'status'))):
                 self.card.set_job(job)
         if not self.isVisible():
             self.show()

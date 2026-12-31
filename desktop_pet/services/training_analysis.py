@@ -5,7 +5,7 @@ import math
 import re
 from statistics import median
 
-from .training_goals import _finite, _kind, evaluate
+from .training_goals import _finite, _kind, _phase, evaluate, scaled_value
 
 
 _PATHS = ('checkpoint_path', 'ckpt_path', 'checkpoint.path', 'ckpt.path',
@@ -34,11 +34,8 @@ def _best(records, goal, scale, old):
             old = {}
     best = old
     for row in records:
-        value = row['values'].get(metric)
-        if not _finite(value):
-            continue
-        scaled = float(Decimal(str(value)) * scale) if scale != 1 else value
-        if not math.isfinite(scaled):
+        scaled = scaled_value(row['values'].get(metric), scale)
+        if scaled is None:
             continue
         if best and sign * scaled < sign * best['value']:
             continue
@@ -104,6 +101,11 @@ def _anomaly(records, metric):
             if kind != 'metric' and len(values) < 8 and _finite(value):
                 values.append((value, row.get('epoch'), row.get('step')))
     for key, points in series.items():
+        if (_series(key) == 'loss' and _phase(key) != 'test' and len(points) >= 5
+                and len({p[1:] for p in points[:5]}) == 5 and points[4][0] > 1e-8
+                and points[0][0] > 1.5 * points[4][0]
+                and all(a[0] > b[0] for a, b in zip(points[:4], points[1:5]))):
+            return f'{key} 近 5 次记录持续上升，累计超过 50%'
         if len(points) < 8:
             continue
         current, *history = [point[0] for point in points]
@@ -121,13 +123,63 @@ def _anomaly(records, metric):
     return ''
 
 
+@lru_cache(maxsize=256)
+def _phase_metric(key):
+    # Only explicitly qualified train/validation pairs are evidence of divergence.
+    pair = re.fullmatch(r'(train(?:ing)?|val(?:id(?:ation)?)?|dev)[./_](\w+)', key.casefold())
+    if pair and _kind(pair[2])[0] != 'auto':
+        return pair[2], int(not pair[1].startswith('train'))
+
+
+def _trend(records, goal, best, config):
+    metric = goal['metric']
+    if config.get('split') == 'test' or _phase(metric) == 'test':
+        return ''
+    observed, paired = set(), {}
+    for row in reversed(records):
+        epoch = row.get('epoch')
+        if epoch is None:
+            continue
+        values = row['values']
+        if (metric and _finite(values.get(metric)) and 'test/' + metric not in values):
+            observed.add(epoch)
+        for key, value in values.items():
+            pair = _phase_metric(key)
+            if not pair or not _finite(value):
+                continue
+            name, phase = pair
+            if name not in paired and len(paired) >= 16:
+                continue
+            epochs = paired.setdefault(name, {})
+            epochs.setdefault(epoch, {}).setdefault(phase, value)
+
+    for name, epochs in paired.items():
+        points = [v for v in epochs.values() if len(v) == 2][:5]
+        if len(points) < 5:
+            continue
+        sign = 1 if _kind(name)[0] == 'max' else -1
+        # Newest first. Require both streaks and material change to resist jitter.
+        if all((a[k] - b[k]) * direction > 0 for a, b in zip(points, points[1:])
+               for k, direction in ((0, sign), (1, -sign))) and all(
+                abs(points[0][k] - points[-1][k]) > max(1e-8, .01 * abs(points[-1][k]))
+                for k in (0, 1)):
+            return f'过拟合迹象：近 5 个配对轮次的 {name} 训练表现改善，验证表现下降'
+    best_epoch = best.get('epoch')
+    if (config.get('metric') and best_epoch is not None
+            and sum(epoch > best_epoch for epoch in observed) >= 20):
+        return f'{metric} 已有 20 个记录轮次未刷新最佳，请检查收敛情况'
+    return ''
+
+
 def analyze(records, config, *, goal=None, previous=None):
     """Pass previous only within the same run. Never read model files or retain rows."""
     if goal is None:
         goal = evaluate(records, config)
-    summary = dict(metric=goal['metric'], direction=goal['direction'], scale=int(config.get('scale', 1)))
+    summary = dict(metric=goal['metric'], direction=goal['direction'], scale=int(config.get('scale', 1)),
+                   split=config.get('split', 'auto'))
     old = previous or {}
-    retained = old.get('best', {}) if all(old.get(k) == v for k, v in summary.items()) else {}
+    retained = old.get('best', {}) if all(old.get(k, 'auto' if k == 'split' else None) == v for k, v in summary.items()) else {}
     best = _best(records, goal, summary['scale'], retained)
-    return dict(summary, best=best, anomaly=_anomaly(records, goal['metric']),
+    anomaly = _anomaly(records, goal['metric']) or _trend(records, goal, best, config)
+    return dict(summary, best=best, anomaly=anomaly,
                 gap=_gap(goal, best, config.get('comparable', False)))

@@ -9,36 +9,38 @@ from .timer_card import TimerCard
 from .common import Card, CardColumns, Scene, button, clear_layout, duration, label, row, set_checked
 
 
-class HomePage(QWidget):
-    def __init__(self,owner):
+def _clear_rows(layout):
+    # deleteLater alone leaves the old controls on screen for one frame.
+    for i in range(layout.count()):
+        layout.itemAt(i).widget().hide()
+    clear_layout(layout)
+
+
+class TodayCard(Card):
+    """Shared tasks and next reminder for daily and research views."""
+    def __init__(self, owner):
         super().__init__()
         self.owner = owner
-        self.signature = None
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(12)
-        self.scene = Scene('home')
-        self.scene.setMinimumHeight(148)
-        self.scene.setMaximumHeight(218)
-        outer.addWidget(self.scene, 1)
-        self.countdown = timer_card = TimerCard(owner)
-        tasks = Card()
         manage = button('管理', 'edit')
-        manage.setFixedWidth(88)
+        manage.setProperty('chrome', True)
+        manage.setFixedWidth(76)
         manage.clicked.connect(lambda: owner.select_page('focus'))
-        tasks.layout.addWidget(row(label('待办与提醒', 'cardTitle'), manage))
+        self.layout.addWidget(row(label('待办与提醒', 'cardTitle'), manage))
         self.task_rows = QVBoxLayout()
+        self.task_rows.setSpacing(4)
         self.task_signature = None
-        tasks.layout.addLayout(self.task_rows)
-        tasks.layout.addStretch()
-        self.reminder_time = label('', 'eyebrow')
-        tasks.layout.addWidget(self.reminder_time)
+        self.layout.addLayout(self.task_rows)
+        self.layout.addStretch()
+        self.reminder_time = label('', 'eyebrow', False)
         self.next_reminder = label('', 'muted')
-        tasks.layout.addWidget(self.next_reminder)
+        self.next_reminder.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.reminder = row(self.reminder_time, self.next_reminder)
+        self.reminder.layout().setStretch(1, 1)
+        self.layout.addWidget(self.reminder)
         report = button('今日报告', 'chart')
+        report.setProperty('chrome', True)
         def open_report():
-            owner.select_page('workbench')
-            owner.page_widgets['workbench'].select(5)
+            owner.select_page('workbench', tool='report')
             owner.dispatch('report.select', {'period':'0'}, report)
         report.clicked.connect(open_report)
         add_task = button('添加待办', 'plus')
@@ -46,24 +48,111 @@ class HomePage(QWidget):
             owner.select_page('focus')
             owner.page_widgets['focus'].quick_todo.setFocus()
         add_task.clicked.connect(add)
-        tasks.layout.addWidget(row(add_task, report))
-        outer.addWidget(CardColumns(timer_card, tasks, breakpoint=715))
-        self.fav_card = Card()
+        self.layout.addWidget(row(add_task, report))
+
+    def update_snapshot(self, s):
+        today = date.today()
+        todos = s.get('todos', [])
+        pending = [item for item in todos if not item.get('done')]
+        visible = pending[:3]
+        if len(visible) < 3:
+            for item in todos:
+                if item.get('done'):
+                    visible.append(item)
+                    if len(visible) == 3:
+                        break
+        signature = [(item.get('id'), item.get('title'), item.get('done')) for item in visible]
+        if signature != self.task_signature:
+            self.task_signature = signature
+            _clear_rows(self.task_rows)
+            if not visible:
+                empty = label('暂无待办', 'muted')
+                empty.setAlignment(Qt.AlignCenter)
+                empty.setMinimumHeight(84)
+                self.task_rows.addWidget(empty)
+            for item in visible:
+                check = QCheckBox()
+                title = item.get('title', '')
+                check.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+                check.setAccessibleName(title)
+                check.setToolTip(title)
+                font = check.font()
+                font.setStrikeOut(bool(item.get('done')))
+                check.setFont(font)
+                check.setChecked(bool(item.get('done')))
+                task_id = item.get('id')
+                check.setEnabled(bool(task_id))
+                check.clicked.connect(lambda done, key=task_id, box=check: self.toggle_task(key, done, box))
+                self.task_rows.addWidget(check)
+            self._fit_tasks()
+        reminder = min((r for r in s.get('reminders', []) if not r.get('done') and not r.get('paused')),
+                       key=lambda r: str(r.get('due', '')), default=None)
+        self.reminder.setVisible(bool(reminder))
+        if reminder:
+            due = str(reminder.get('due', ''))[5:16].replace('T', ' ')
+            if str(reminder.get('due', '')).startswith(today.isoformat()):
+                due = due[-5:]
+            self.reminder_time.setText(f'提醒  ·  {due}')
+        self.next_reminder.setText(reminder.get('title', '') if reminder else '')
+        return len(pending)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_tasks()
+
+    def _fit_tasks(self):
+        for i, (_, title, _) in enumerate(self.task_signature or ()):
+            check = self.task_rows.itemAt(i).widget()
+            text = check.fontMetrics().elidedText(title, Qt.ElideRight, max(90, self.width()-76))
+            check.setText(text.replace('&', '&&'))
+
+    def toggle_task(self, key, done, box):
+        box.setChecked(not done)
+        self.owner.dispatch('todo.toggle', {'id': key, 'done': done}, box)
+
+
+class HomePage(QWidget):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.signature = None
+        self.columns = 0
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(12)
+        self.scene = Scene('home')
+        self.scene.setMinimumHeight(148)
+        self.scene.setMaximumHeight(282)
+        outer.addWidget(self.scene, 1)
+        self.countdown = TimerCard(owner)
+        self.today = TodayCard(owner)
+        self.task_rows = self.today.task_rows
+        self.reminder = self.today.reminder
+        self.next_reminder = self.today.next_reminder
+        self.reminder_time = self.today.reminder_time
+        outer.addWidget(CardColumns(self.countdown, self.today, breakpoint=715))
+        self.fav_card = Card(margins=(18, 8, 18, 14), spacing=5)
         self.favorites = QGridLayout()
         edit = button('编辑', 'edit')
-        edit.setFixedWidth(88)
+        edit.setFixedWidth(76)
+        edit.setProperty('chrome', True)
         edit.clicked.connect(owner.edit_favorites)
         self.fav_card.layout.addWidget(row(label('常用操作', 'cardTitle'), edit))
+        self.empty = label('将常用动作和工具添加到这里。', 'muted')
+        self.fav_card.layout.addWidget(self.empty)
         self.fav_card.layout.addLayout(self.favorites)
         outer.addWidget(self.fav_card)
         self.input = QLineEdit()
-        self.input.setPlaceholderText('快速添加，例如 10 分钟后提醒我喝水')
+        self.input.setPlaceholderText('输入指令，如「10 分钟后提醒我喝水」')
+        self.input.setClearButtonEnabled(True)
+        self.input.setMinimumHeight(26)
         self.input.setToolTip('本地规则解析，不上传输入内容。')
         self.input.setMaxLength(1000)
-        self.send = button('执行', 'play', True)
+        self.send = button('执行', 'play')
         self.send.clicked.connect(self.run_command)
         self.input.returnPressed.connect(self.run_command)
-        self.fav_card.layout.addWidget(row(self.input, self.send))
+        self.send.setFixedSize(96, 42)
+        outer.addWidget(row(self.input, self.send))
 
     def run_command(self):
         text = self.input.text().strip()
@@ -76,63 +165,57 @@ class HomePage(QWidget):
 
         self.owner.dispatch('command.run', {'text': text}, self.send, done)
 
-    def update_snapshot(self,s):
+    def update_snapshot(self, s):
         self.countdown.update_snapshot(s)
-        todos = s.get('todos', [])
-        pending = [item for item in todos if not item.get('done')]
+        pending = self.today.update_snapshot(s)
         today = date.today()
+        self.scene.set_moment(s)
         self.scene.kicker.setText(f"{today.month} 月 {today.day} 日    ·    星期{'一二三四五六日'[today.weekday()]}")
         minutes = s.get('summary', {}).get('focus_minutes', 0)
-        self.scene.caption.setText(f'今日专注 {minutes:g} 分钟    ·    {len(pending)} 件待办')
-        visible = (pending + [item for item in todos if item.get('done')])[:3]
-        signature = [(item.get('id'), item.get('title'), item.get('done')) for item in visible]
-        if signature != self.task_signature:
-            self.task_signature = signature
-            clear_layout(self.task_rows)
-            if not visible:
-                self.task_rows.addWidget(label('暂无待办', 'muted'))
-            for item in visible:
-                check = QCheckBox()
-                title = item.get('title', '')
-                check.setText(check.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, 240).replace('&', '&&'))
-                check.setToolTip(title)
-                font = check.font()
-                font.setStrikeOut(bool(item.get('done')))
-                check.setFont(font)
-                check.setChecked(bool(item.get('done')))
-                task_id = item.get('id')
-                check.setEnabled(bool(task_id))
-                check.clicked.connect(lambda done, key=task_id, box=check: self.toggle_task(key, done, box))
-                self.task_rows.addWidget(check)
-        reminder = min((r for r in s.get('reminders', []) if not r.get('done') and not r.get('paused')),
-                       key=lambda r: str(r.get('due', '')), default=None)
-        self.reminder_time.setVisible(bool(reminder))
-        if reminder:
-            due = str(reminder.get('due', ''))[5:16].replace('T', ' ')
-            self.reminder_time.setText(f'下一条提醒  ·  {due}')
-        self.next_reminder.setText(reminder.get('title', '') if reminder else '暂无提醒')
+        self.scene.caption.setText(f'今日专注 {minutes:g} 分钟    ·    {pending} 件待办')
         actions = {a['id']: a for a in s.get('actions', [])}
         sig = [(key, actions[key]['title'], actions[key].get('enabled', True))
                for key in s.get('favorites', []) if key in actions]
         if sig != self.signature:
+            self.empty.setVisible(not sig)
             self.signature = sig
-            clear_layout(self.favorites)
+            _clear_rows(self.favorites)
+            icons = {'companion': 'heart', 'productivity': 'clock'}
             for key, title, enabled in sig:
-                shortcut = button(title, 'spark')
+                shortcut = button(title, icons.get(key.partition('.')[0], 'spark'))
+                shortcut.setToolTip(title)
+                shortcut.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
                 shortcut.setEnabled(enabled)
-                shortcut.clicked.connect(
-                    lambda checked=False, k=key, w=shortcut:
-                    self.owner.dispatch('action.invoke', {'id': k}, w)
-                )
-                index = self.favorites.count()
-                self.favorites.addWidget(shortcut, index // 2, index % 2)
-            if not sig:
-                self.favorites.addWidget(label('点击编辑添加常用操作。', 'muted'))
+                shortcut.clicked.connect(lambda checked=False, k=key, w=shortcut: self.invoke(k, w))
+                self.favorites.addWidget(shortcut, 0, self.favorites.count())
+            self.columns = len(sig)
+            self._arrange_favorites()
 
-    def toggle_task(self, key, done, box):
-        box.setChecked(not done)
-        self.owner.dispatch('todo.toggle', {'id': key, 'done': done}, box)
+    def invoke(self, key, control):
+        if key.startswith('companion.'):
+            self.owner.dispatch('action.invoke', {'id': key}, control, lambda _: self.scene.play_clip(key))
+        else:
+            self.owner.dispatch('action.invoke', {'id': key}, control)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange_favorites()
+
+    def _arrange_favorites(self):
+        if not self.signature:
+            return
+        width = self.width() - 38
+        count = len(self.signature)
+        columns = count if width >= count * 170 else min(2, count)
+        if columns != self.columns:
+            self.columns = columns
+            buttons = [self.favorites.takeAt(0).widget() for _ in range(count)]
+            for i, shortcut in enumerate(buttons):
+                self.favorites.addWidget(shortcut, i // columns, i % columns)
+        for i, (_, title, _) in enumerate(self.signature):
+            shortcut = self.favorites.itemAt(i).widget()
+            text = shortcut.fontMetrics().elidedText(title, Qt.ElideRight, max(40, width // columns - 66))
+            shortcut.setText(text.replace('&', '&&'))
 
 class InteractionPage(QWidget):
     def __init__(self,owner):
@@ -144,12 +227,12 @@ class InteractionPage(QWidget):
         library = button('管理动作库', 'grid')
         library.setFixedWidth(142)
         def open_library():
-            owner.select_page('workbench')
-            owner.page_widgets['workbench'].select(1)
+            owner.select_page('workbench', tool='custom')
         library.clicked.connect(open_library)
         sl.addWidget(row(label('播放结束后自动回到待机', 'muted'), library))
         l.addStretch()
     def update_snapshot(self,s):
+        self.scene.set_moment(s, greet=False)
         actions=[a for a in s.get('actions',[]) if a.get('category')=='companion']
         sig=repr(actions)
         if sig!=self.sig:

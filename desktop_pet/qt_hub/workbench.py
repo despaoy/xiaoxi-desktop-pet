@@ -139,22 +139,27 @@ class WorkbenchPage(QWidget):
     def __init__(self, owner):
         super().__init__()
         self.tabs = QButtonGroup(self)
+        self.owner = owner
+        self.factories = {}
         self.panels = {}
         self.data = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        layout.addWidget(label('工作台', 'heading'))
         self.overview = {}
         strip = QHBoxLayout()
         strip.setSpacing(8)
+        heading = label('工作台', 'heading')
+        heading.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        strip.addWidget(heading)
+        strip.addStretch()
         for key, icon in [('report', 'clock'), ('research', 'chart'), ('codex', 'terminal')]:
             tile = button('', icon)
             tile.setProperty('metric', True)
             tile.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             tile.clicked.connect(lambda _, k=key: self.open_metric(k))
             self.overview[key] = tile
-            strip.addWidget(tile)
+            strip.addWidget(tile, 2)
         layout.addLayout(strip)
         bar = QFrame()
         bar.setObjectName('studioBar')
@@ -179,12 +184,14 @@ class WorkbenchPage(QWidget):
             tab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             tab.setProperty('studio', True)
             self.tabs.addButton(tab, i)
-            self.panels[key] = panel = cls(owner)
-            layout.addWidget(panel)
+            self.factories[key] = cls
+            self.panels[key] = None
         layout.addStretch()
         self.arrange_tabs()
         self.tabs.idClicked.connect(self.select)
-        self.select(0)
+        self.key = 'presence'
+        self.tabs.button(0).setChecked(True)
+        self.notice.hide()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -249,13 +256,23 @@ class WorkbenchPage(QWidget):
                 tile.setToolTip(hint)
 
     def select(self, index):
-        self.tabs.button(index).setChecked(True)
-        self.key = list(self.panels)[index]
-        for key, panel in self.panels.items():
-            panel.setVisible(key == self.key)
-        self.update_snapshot(self.data)
+        self.update_snapshot(self.data, list(self.panels)[index])
 
-    def update_snapshot(self, s):
+    def _panel(self, key):
+        panel = self.panels[key]
+        if panel is None:
+            panel = self.factories[key](self.owner)
+            self.panels[key] = panel
+            self.layout().insertWidget(self.layout().count() - 1, panel)
+        return panel
+
+    def update_snapshot(self, s, tool=None):
+        if tool and tool != self.key:
+            previous = self.panels[self.key]
+            if previous is not None:
+                previous.hide()
+            self.key = tool
+            self.tabs.button(list(self.panels).index(tool)).setChecked(True)
         self.data = s
         self.update_overview(s)
         key = self.key
@@ -267,6 +284,7 @@ class WorkbenchPage(QWidget):
         self.notice.setVisible(bool(error))
         self.notice.setText(error or '')
         ready = key in s and key not in s.get('workbench_errors', {})
-        self.panels[key].setVisible(ready)
+        panel = self._panel(key)
+        panel.setVisible(ready)
         if ready:
-            self.panels[key].update_snapshot(s)
+            panel.update_snapshot(s)

@@ -2,19 +2,61 @@
 from datetime import datetime
 import math
 
-from PySide6.QtCore import Qt, QSignalBlocker, QTimer, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
+from PySide6.QtCore import QRectF, Qt, QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QVBoxLayout,
-    QPushButton, QSlider, QSpinBox, QProgressBar, QMessageBox, QSizePolicy)
+    QPushButton, QSlider, QSpinBox, QMessageBox, QSizePolicy)
 
+from ..theme import DARK, LIGHT
 from ..services.timer import DEFAULTS
 from .common import Card, button, label, row, duration
 
 
 class TimeButton(QPushButton):
     stepped = Signal(int)
+    progress = None
+
+    def set_progress(self, value):
+        if (value is None) != (self.progress is None):
+            self.setFixedHeight(122 if value is not None else 54)
+        if value != self.progress:
+            self.progress = value
+            self.update()
+
+    def paintEvent(self, event):
+        if self.progress is None:
+            super().paintEvent(event)
+            return
+        colors = DARK if getattr(self.window(), 'dark', False) else LIGHT
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.translate(self.width() / 2, self.height() / 2 + 1)
+            size = min(self.width(), self.height()) - 10
+            rect = QRectF(-size/2, -size/2, size, size)
+            gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            if self.research:
+                gradient.setColorAt(0, QColor('#b1c9ff' if colors is DARK else '#385acc'))
+                gradient.setColorAt(1, QColor('#5492f4'))
+            else:
+                gradient.setColorAt(0, QColor(colors.accent))
+                gradient.setColorAt(1, QColor('#8388ee'))
+            for brush, fraction in ((QColor(colors.line), 1), (gradient, self.progress)):
+                if fraction:
+                    painter.setPen(QPen(brush, 6, Qt.SolidLine, Qt.RoundCap))
+                    painter.drawArc(rect, 240 * 16, -round(300 * 16 * fraction))
+            font = self.font()
+            font.setPixelSize(24 if len(self.text()) > 5 else 32)
+            painter.setFont(font)
+            painter.setPen(QColor(colors.ink))
+            painter.drawText(rect.translated(0, -4), Qt.AlignCenter, self.text())
+            font.setPixelSize(12)
+            painter.setFont(font)
+            painter.setPen(QColor(colors.muted))
+            painter.drawText(rect.translated(0, 27), Qt.AlignCenter, '剩余时间')
+
 
     def wheelEvent(self, event):
-        if not self.property('active') and event.angleDelta().y():
+        if self.progress is None and event.angleDelta().y():
             self.stepped.emit(1 if event.angleDelta().y() > 0 else -1)
             event.accept()
         else:
@@ -22,14 +64,14 @@ class TimeButton(QPushButton):
 
 
 class TimerCard(Card):
-    def __init__(self, owner, stop=None):
+    def __init__(self, owner, stop=None, *, research=False):
         super().__init__()
         self.owner = owner
         self.mode = 'focus'
         self.options = DEFAULTS.copy()
         self.timer = None
         self.revision = 0
-        self.layout.setSpacing(8)
+        self.layout.setSpacing(6)
         self.setMinimumHeight(262)
         head = QHBoxLayout()
         self.title = label('计时', 'cardTitle', False)
@@ -49,11 +91,13 @@ class TimerCard(Card):
             b.setFixedSize(46,36)
             b.setProperty('stepper', True)
             b.setAccessibleName('减少五分钟' if step < 0 else '增加五分钟')
+            b.setToolTip(b.accessibleName() + '，计时中只调整本轮')
             b.clicked.connect(lambda _, d=step: self.step(d))
         self.clock = TimeButton()
+        self.clock.research = research
         self.clock.setObjectName('clockFace')
         self.clock.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.clock.setFixedHeight(58)
+        self.clock.setFixedHeight(54)
         self.clock.clicked.connect(self.edit)
         self.clock.stepped.connect(self.step)
         self.minutes = QSpinBox()
@@ -62,7 +106,7 @@ class TimerCard(Card):
         self.minutes.setAccessibleName('输入分钟数')
         self.minutes.setSuffix(' 分钟')
         self.minutes.setObjectName('clockInput')
-        self.minutes.setFixedHeight(58)
+        self.minutes.setFixedHeight(54)
         self.minutes.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.minutes.setKeyboardTracking(False)
         self.minutes.editingFinished.connect(self.finish_edit)
@@ -82,11 +126,6 @@ class TimerCard(Card):
         self.debounce.timeout.connect(self.save)
         self.slider.valueChanged.connect(self.queue_save)
         self.layout.addWidget(self.slider)
-        self.progress = QProgressBar()
-        self.progress.setRange(0,1000)
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(10)
-        self.layout.addWidget(self.progress)
         self.presets = []
         for i in range(4):
             b = QPushButton()
@@ -101,6 +140,7 @@ class TimerCard(Card):
         self.edit_presets.setToolTip('编辑四个预设')
         self.edit_presets.clicked.connect(self.customize)
         self.preset_row = row(*self.presets, self.edit_presets)
+        self.preset_row.layout().setSpacing(4)
         self.layout.addWidget(self.preset_row)
         self.hint = label('', 'muted')
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -150,8 +190,12 @@ class TimerCard(Card):
         self.plus.setEnabled(value < self.minutes.maximum())
         with QSignalBlocker(self.slider):
             self.slider.setValue(value)
-        for b, m in zip(self.presets, self.options[self.mode + '_presets']):
-            b.setText(f'{m} 分')
+        presets = self.options[self.mode + '_presets']
+        suffix = '' if max(presets) >= 100 else ' 分'
+        for b, m in zip(self.presets, presets):
+            b.setText(str(m) + suffix)
+            b.setToolTip(f'{m} 分钟')
+            b.setAccessibleName(f'{m} 分钟')
             b.setChecked(value == m)
 
     def edit(self):
@@ -241,11 +285,9 @@ class TimerCard(Card):
             widget.setVisible(not active)
         self.start.setEnabled(not active)
         self.minutes.setEnabled(not active)
-        self.progress.setVisible(active)
         for b, show in ((self.stop, active), (self.pause, active and not paused), (self.resume, paused)):
             b.setVisible(show)
             b.setEnabled(show)
-        self.clock.setProperty('active', active)
         self.clock.setCursor(Qt.CursorShape.ArrowCursor if active else Qt.CursorShape.PointingHandCursor)
         if active:
             self.debounce.stop()
@@ -264,12 +306,13 @@ class TimerCard(Card):
             remaining = max(0, float(remaining))
             total = max(1, float(timer.get('minutes',25))*60)
             self.clock.setText(duration(math.ceil(remaining)))
-            self.progress.setValue(int(max(0, 1-remaining/total)*1000))
+            self.clock.set_progress(max(0, 1-remaining/total))
             elapsed = duration(max(0, total - remaining))
-            self.hint.setText(f'已用 {elapsed}   ·   本轮 {total/60:g} 分钟   ·   不改默认值')
+            self.hint.setText(f'已用 {elapsed}   ·   本轮 {total/60:g} 分钟')
             self.minus.setEnabled(remaining > 300)
             self.plus.setEnabled(remaining > 0 and total <= 235*60)
         else:
+            self.clock.set_progress(None)
             self.title.setText('计时')
             self.hint.setText('点击数字输入分钟数，滚轮微调 1 分钟')
             options = s.get('timer_options')

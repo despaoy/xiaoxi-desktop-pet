@@ -19,6 +19,23 @@ def _button_icon(name, color):
         path.moveTo(4, 9); path.lineTo(4, 20); path.lineTo(18, 20); path.lineTo(18, 9)
         path.moveTo(8, 20); path.lineTo(8, 13); path.lineTo(14, 13); path.lineTo(14, 20)
         p.drawPath(path)
+    elif name == 'search':
+        p.drawEllipse(QRectF(3, 3, 12, 12))
+        p.drawLine(14, 14, 20, 20)
+    elif name == 'sun':
+        p.drawEllipse(QRectF(6, 6, 10, 10))
+        for i in range(8):
+            p.translate(11, 11)
+            p.rotate(45)
+            p.translate(-11, -11)
+            p.drawLine(11, 1, 11, 3)
+    elif name == 'lab':
+        path.moveTo(8, 2); path.lineTo(14, 2)
+        path.moveTo(9, 2); path.lineTo(9, 9); path.lineTo(3, 18)
+        path.quadTo(2, 20, 5, 20); path.lineTo(17, 20)
+        path.quadTo(20, 20, 19, 18); path.lineTo(13, 9); path.lineTo(13, 2)
+        path.moveTo(7, 13); path.lineTo(15, 13)
+        p.drawPath(path)
     elif name == 'moon':
         path.moveTo(16, 3)
         path.cubicTo(1, -1, -3, 19, 11, 20)
@@ -86,7 +103,7 @@ class HubButton(QPushButton):
     def __init__(self, text):
         super().__init__(text)
         self.lift = QVariantAnimation(self)
-        self.lift.setDuration(155)
+        self.lift.setDuration(120)
         self.lift.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.lift.valueChanged.connect(lambda _: self.update())
         self.pressed.connect(lambda: self.animate_to(1.0))
@@ -124,7 +141,7 @@ class HubButton(QPushButton):
 def button(text, icon='spark', primary=False):
     b = HubButton(str(text))
     b.setProperty('primary', primary)
-    b.setIcon(_button_icon(icon, '#ffffff' if primary else '#9174b6'))
+    b.setIcon(_button_icon(icon, '#ffffff' if primary else '#797aa4'))
     b.setIconSize(QSize(19, 19))
     b.setMinimumHeight(36)
     b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -162,7 +179,7 @@ class Card(QFrame):
         if title:self.layout.addWidget(label(title,'cardTitle'))
 
 
-def landscape(width, height, ratio, dark):
+def landscape(width, height, ratio, dark, period=1):
     """Paint the static scenery once at the monitor's physical resolution."""
     from PySide6.QtGui import QRadialGradient
     from PySide6.QtCore import QPointF
@@ -173,20 +190,26 @@ def landscape(width, height, ratio, dark):
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     frame = QPainterPath()
     frame.addRoundedRect(QRectF(0, 0, width, height), 19, 19)
-    p.setClipPath(frame)
     p.setPen(Qt.PenStyle.NoPen)
     sky = QLinearGradient(0, 0, 0, height)
-    palette = ('#28294f', '#61568c', '#b788a7') if dark else ('#a3b5ee', '#e6d7f9', '#ffe7dc')
+    palette = (
+        ('#282954', '#726599', '#d89cae'),
+        ('#96c9f5', '#d3e5ff', '#fff2cf'),
+        ('#acabea', '#fed4d9', '#ffe1af'),
+    )[period]
+    if dark and period:
+        palette = ('#293363', '#59669b', '#e6b4bb')
     for t, color in zip((0, .6, 1), palette):
         sky.setColorAt(t, QColor(color))
-    p.fillPath(frame, sky)
+    p.fillRect(frame.boundingRect(), sky)
     center = QPointF(width*.67, height*.37)
     halo = QRadialGradient(center, height*.45)
     halo.setColorAt(0, QColor(255, 247, 213, 175))
     halo.setColorAt(1, QColor(255, 245, 220, 0))
-    p.fillPath(frame, halo)
+    p.fillRect(frame.boundingRect(), halo)
     p.setBrush(QColor('#fff6df'))
     p.drawEllipse(center, height*.104, height*.104)
+    p.setBrush(QColor(255,250,227,240 if period == 0 else 115))
     for x, y, r in ((.42,.21,4),(.61,.17,3),(.53,.43,6),(.76,.29,4),(.92,.19,6),(.97,.43,3),(.35,.62,3)):
         p.save()
         p.translate(x*width, y*height)
@@ -229,13 +252,44 @@ def landscape(width, height, ratio, dark):
     p.setBrush(QColor(255,248,219,155))
     for x,y,w in [(587,186,33),(571,190,44),(605,194,34),(581,198,30),(562,202,22),(594,209,54),(542,221,73),(621,228,21),(478,200,24),(437,212,32)]:
         p.drawRoundedRect(QRectF(x,y,w,1.7),.85,.85)
+    # Pine silhouettes in the foreground anchor the reflected light on the water.
+    for x, y, size in ((364,215,21),(384,214,34),(398,220,17),(419,223,28),
+                       (439,226,12),(726,211,22),(742,213,35),(849,201,26),
+                       (867,196,47),(880,191,37),(896,189,64)):
+        p.save()
+        p.translate(x, y)
+        p.scale(size, size)
+        tree = QPainterPath()
+        for side in (1, -1):
+            tree.moveTo(0, -1)
+            for n in range(3):
+                tree.lineTo(side*(.16 + n*.05), -.60 + n*.24)
+                tree.lineTo(side*.06, -.64 + n*.24)
+            tree.lineTo(side*.035, 0)
+            tree.lineTo(0, 0)
+        p.fillPath(tree, QColor('#3b3a65' if dark else '#7377ab'))
+        p.restore()
+    bank = QPainterPath()
+    bank.moveTo(0,204)
+    bank.cubicTo(300,193,396,199,505,240)
+    bank.lineTo(0,240)
+    bank.moveTo(654,240)
+    bank.cubicTo(720,188,813,220,900,173)
+    bank.lineTo(900,240)
+    p.fillPath(bank, QColor('#343456' if dark else '#7676ac'))
     p.resetTransform()
     veil=QLinearGradient(0,0,width*.71,0)
     tone=QColor('#272742' if dark else '#eef0ff')
     for t,alpha in ((0,255),(.46,241),(.78,110),(1,0)):
         tone.setAlpha(alpha)
         veil.setColorAt(t,tone)
-    p.fillPath(frame,veil)
+    p.fillRect(frame.boundingRect(), veil)
+    # Round the illustration in one pass to avoid layered fringes on the corners.
+    p.setCompositionMode(QPainter.CompositionMode_Clear)
+    corners = QPainterPath()
+    corners.addRect(frame.boundingRect())
+    corners.addPath(frame)
+    p.fillPath(corners, Qt.black)
     p.end()
     return result
 
@@ -253,7 +307,9 @@ class Scene(QWidget):
         layout.addStretch()
         self.kicker = label('动作互动' if kind == 'interaction' else '今日概览', 'eyebrow')
         layout.addWidget(self.kicker)
-        layout.addWidget(label('小汐在这里' if kind == 'interaction' else '欢迎回来', 'hero'))
+        self.period = 1
+        self.heading = label('小汐在这里' if kind == 'interaction' else '欢迎回来', 'hero')
+        layout.addWidget(self.heading)
         layout.addWidget(self.caption)
         layout.addStretch()
         self.movie = None
@@ -261,6 +317,29 @@ class Scene(QWidget):
         self.clip_end.setSingleShot(True)
         self.clip_end.timeout.connect(lambda: self.play_clip('companion.idle'))
         self.play_clip('companion.idle')
+
+    def set_moment(self, snapshot, *, greet=True):
+        from datetime import datetime
+        try:
+            hour = datetime.fromisoformat(snapshot.get('now', '')).hour
+        except (TypeError, ValueError):
+            hour = datetime.now().hour
+        period = 1 if 6 <= hour < 16 else 2 if 16 <= hour < 19 else 0
+        if self.period != period:
+            self.period = period
+            self.update()
+        if not greet:
+            return
+        timer = snapshot.get('timer') or {}
+        if timer.get('paused'):
+            greeting = '歇一会儿吧'
+        elif timer:
+            greeting = '休息一下吧' if timer.get('kind') == '休息' else '静静陪你专注'
+        elif snapshot.get('todos') and all(t.get('done') for t in snapshot['todos']):
+            greeting = '待办都完成啦'
+        else:
+            greeting = '早上好' if 6 <= hour < 12 else '下午好' if 12 <= hour < 18 else '晚上好'
+        self.heading.setText(greeting)
 
     def play_clip(self, action_id):
         name = action_id.partition('.')[2]
@@ -289,7 +368,7 @@ class Scene(QWidget):
         self.update()
 
     def update_frame(self, index):
-        self.update(max(0, self.width()-245), 0, 245, self.height())
+        self.update(max(0, self.width()-260), 0, 260, self.height())
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -306,7 +385,7 @@ class Scene(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        key = (self.width(), self.height(), self.devicePixelRatioF(), dark)
+        key = (self.width(), self.height(), self.devicePixelRatioF(), dark, self.period)
         if getattr(self, '_sky_key', None) != key:
             self._sky = landscape(*key)
             self._sky_key = key
@@ -319,6 +398,9 @@ class Scene(QWidget):
             h = min(self.height()-8, 275)
             w = h * frame.width() / frame.height()
             right = min(48, self.width() * .045)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(43, 31, 81, 60))
+            painter.drawEllipse(QRectF(self.width()-w*.80-right, self.height()/2+h*.365, w*.6, h*.062))
             painter.drawPixmap(QRectF(self.width()-w-right, (self.height()-h)/2, w, h),
                                frame, QRectF(frame.rect()))
         painter.end()

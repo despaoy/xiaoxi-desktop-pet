@@ -29,7 +29,7 @@ _EPOCH_STEP = re.compile(r'(?i)\bepoch\s*[:=]?\s*\[\s*\d+\s*\]\s*\[\s*(\d+\s*/\s
 _PHASE = re.compile(r'(?i)\b(train(?:ing)?|val(?:idation)?|eval|test|save|system)\b')
 _ALIASES = {
     'epoch': ('epoch', 'epoch_idx', 'epoch_num', 'round', '轮次'),
-    'step': ('global_step', 'globalstep', 'step', 'iteration', 'iter', 'steps', '步数'),
+    'step': ('global_step', 'globalstep', 'globaloptstep', 'step', 'iteration', 'iter', 'steps', '步数'),
     'total_epochs': ('total_epochs', 'max_epochs', 'num_epochs', 'epochs', 'max_epoch', 'total_epoch'),
     'total_steps': ('total_steps', 'max_steps', 'max_iters', 'total_iters', 'num_steps', 'total_step'),
     'run': ('run_id', 'run', 'trial_id', 'session_id'),
@@ -104,8 +104,26 @@ def _flatten(data, fields, prefix='', depth=0):
                             _scalar(value))
 
 
+# Multiword labels must be captured before the generic "Acc: ..." matcher.
+_LABEL = re.compile(
+    r'(?i)\b(?:(best|train|val|test|overall|mean\s+class)\s+(acc(?:uracy)?|loss)'
+    r'|target\(([\w.-]{1,64})\)|train(acc|loss))(?=\s*[:=：])')
+_BEST_AT = re.compile(r'(?i)\(\s*epoch\s*[:=]?\s*(\d+)\s*\)')
+
+
+def _label(match):
+    group, field, domain, train = match.groups()
+    if domain:
+        return f'target/{domain}/acc'
+    if train:
+        return 'train_' + train.lower()
+    return '_'.join(group.lower().split()) + '_' + field.lower()
+
+
 def _text(line):
-    line = _TAG.sub('', line)
+    line = _LABEL.sub(_label, _TAG.sub('', line))
+    if 'best' in line.lower():
+        line = _BEST_AT.sub(r'best_epoch=\1', line)
     values = {}
     for regex in (_PAIR, _LOOSE):
         for match in regex.finditer(line):
@@ -147,6 +165,15 @@ def _event(data, raw):
         return None
 
     phase = lookup('phase')
+    # Optimizer warnings can report one-based coordinates alongside zero-based
+    # progress lines. Keep the diagnostic but don't advance or restart a run.
+    diagnostic = re.search(r'(?i)\b(?:amp\s+)?skipped optimizer (?:update|step)\b', raw[:256])
+    if diagnostic and not raw.startswith('{'):
+        return dict(epoch=None, step=None, fields=fields, phase='system', run='', raw=raw[:_RAW_LIMIT])
+    # Epoch summaries can mix source training and several target evaluations.
+    # Their 'Val Loss' label does not qualify every other field as validation.
+    if not phase and re.search(r'(?i)\btarget(?:notta)?\(', raw[:4096]):
+        phase = 'mixed'
     if not phase:
         prefix = _PHASE.search(raw[:80]) if not raw.startswith('{') else None
         phase = prefix[1] if prefix else next((k for k in ('val', 'eval', 'test', 'train')
@@ -251,6 +278,19 @@ def parse_records(data: bytes, *, format='auto', pattern='', header='', truncate
     if kind == 'tensorboard':
         from .tb_reader import read_events
         return read_events(data, truncated)
+    if truncated and kind == 'json' and data.rstrip().endswith(b']'):
+        # The rolling tail of a pretty-printed history array may begin inside
+        # a nested object. Accept only a suffix that parses up to the final ].
+        for i, boundary in enumerate(re.finditer(rb'}\s*,\s*(?={)', data)):
+            if i >= 8:
+                break  # Bound retries even on deeply nested or corrupt input.
+            candidate = b'[' + data[boundary.end():]
+            try:
+                json.loads(candidate)
+            except (ValueError, RecursionError):
+                continue
+            data, truncated = candidate, False
+            break
     if truncated:
         data = data.partition(b'\n')[2]
     if isinstance(header, bytes):

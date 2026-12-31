@@ -79,3 +79,25 @@ class AnalysisTests(TestCase):
         data = rows(*[dict(step=i, phase='train', loss=.01+i/1000) for i in range(9)],
                     dict(step=9, phase='val', loss=2))
         self.assertFalse(analyze(data, {})['anomaly'])
+
+    def test_divergence_requires_five_aligned_pairs_and_no_test(self):
+        data = rows(*[dict(epoch=i, train_acc=.5 + i/100, val_acc=.6 - i/100)
+                      for i in (1, 4, 9, 12, 20)])
+        self.assertIn('过拟合迹象', analyze(data, {})['anomaly'])
+        self.assertFalse(analyze(data[:-1], {})['anomaly'])
+        self.assertFalse(analyze(data, {'split': 'test'})['anomaly'])
+        unpaired = rows(*[dict(epoch=i, train_acc=.6 + i/100, test_acc=.6 - i/100)
+                          for i in range(8)])
+        self.assertFalse(analyze(unpaired, {})['anomaly'])
+        batch = rows(*[dict(epoch=1, step=i, train_acc=.6 + i/100, val_acc=.6 - i/100)
+                       for i in range(8)])
+        self.assertFalse(analyze(batch, {})['anomaly'])
+
+    def test_stagnation_counts_observed_epochs_not_distance(self):
+        cfg = dict(metric='val_acc')
+        data = rows(*[dict(epoch=5*i, val_acc=.8 - i/100) for i in range(21)])
+        self.assertFalse(analyze(data[:-1], cfg)['anomaly'])
+        self.assertIn('20 个记录轮次', analyze(data, cfg)['anomaly'])
+        self.assertFalse(analyze(data, dict(cfg, split='test'))['anomaly'])
+        self.assertIn('持续上升', analyze(series('loss', [1, 1.1, 1.3, 1.4, 1.6]), {})['anomaly'])
+        self.assertFalse(analyze(series('loss', [1, 1.1, 1.3, 1.2, 1.6]), {})['anomaly'])

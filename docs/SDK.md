@@ -65,7 +65,7 @@ with Tracker("预处理", kind="data", total=len(files)) as task:
 
 ## 在本机启动一次任务
 
-在小汐的「工作台 → 科研监控」开启接收并复制令牌。在训练脚本所在的 PowerShell 执行以下命令，把 train.py 替换成目标脚本。请确保剪贴板中只有刚复制的令牌，避免令牌以明文进入命令历史。关闭接收或重启小汐后需要重新复制。
+在小汐的「工作台 → 科研监控 → 更多设置」开启接收并复制令牌。在训练脚本所在的 PowerShell 执行以下命令，把 train.py 替换成目标脚本。请确保剪贴板中只有刚复制的令牌，避免令牌以明文进入命令历史。关闭接收或重启小汐后需要重新复制。
 
 ```powershell
 $env:XIAOXI_TOKEN = (Get-Clipboard -Raw).Trim()

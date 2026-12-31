@@ -116,7 +116,7 @@ class TrainingCard(QWidget):
         log = job.get('log', {})
         snapshot = (job.get('id'), job.get('filename'), job.get('remote'),
                     job.get('config', {}).copy(), job.get('goal', {}).copy(),
-                    log.get('error'), log.get('stale'), log.get('status'),
+                    log.get('paused'), log.get('error'), log.get('stale'), log.get('status'),
                     job.get('analysis', {}).get('anomaly'), tuple(job.get('keys', ())), tuple(records))
         if snapshot == self._snapshot:
             return
@@ -273,7 +273,9 @@ class TrainingCard(QWidget):
         _text(p, QRectF(35, 12, 212, 26), title, 15, self.colors.ink, True)
         log = job.get('log', {})
         state = ''
-        if log.get('error'):
+        if log.get('paused'):
+            state = '采集已暂停'
+        elif log.get('error'):
             state = '采集失败，显示上次记录' if self.rows else '采集失败'
         elif log.get('stale'):
             state = '日志停更'

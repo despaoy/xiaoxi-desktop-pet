@@ -5,9 +5,9 @@ import threading
 import uuid
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QPlainTextEdit, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QLineEdit, QPlainTextEdit, QVBoxLayout
 
-from ..services.training_ai import candidate, generate, prompt, recording_patch
+from ..services.training_ai import candidate, generate, infer_mapping, prompt, recording_patch
 from .common import button, label, row
 
 
@@ -30,8 +30,14 @@ class Assistant(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(10)
-        layout.addWidget(label('为 Python 项目生成 JSONL 日志补丁' if self.patch else '从训练代码识别监控指标', 'cardTitle'))
-        advice = label('仅发送下方粘贴的内容及解析要求。请先移除密钥、私有地址和敏感数据。调用 API 可能计费。', 'muted')
+        if self.patch:
+            self.local = button('本地识别并预览 SDK')
+            self.local.clicked.connect(self._local)
+            self.sdk = QCheckBox('使用 SDK')
+            layout.addWidget(row(label('Python 接入', 'cardTitle'), self.sdk, self.local))
+        else:
+            layout.addWidget(label('从训练代码识别监控指标', 'cardTitle'))
+        advice = label('仅点击发送时向 DeepSeek 提交下方代码及要求，可能计费。请先移除凭据和敏感数据。', 'muted')
         advice.setWordWrap(True)
         layout.addWidget(advice)
         self.code = QPlainTextEdit()
@@ -98,14 +104,30 @@ class Assistant(QDialog):
         except ValueError as exc:
             self.error.setText(str(exc))
 
+    def _local(self):
+        try:
+            mapping = infer_mapping(self.code.toPlainText())
+        except ValueError as exc:
+            self.error.setText(str(exc))
+            return
+        self.sdk.setChecked(True)
+        self.output.setPlainText(mapping)
+        self._test()
+
+    def _busy(self, busy):
+        for control in (self.code, self.output, self.send, self.test, self.copy, self.key):
+            control.setEnabled(not busy)
+        if self.patch:
+            self.local.setEnabled(not busy)
+            self.sdk.setEnabled(not busy)
+
     def _send(self):
         self.output.clear()
         self.invalidate()
         self.out = queue.Queue()
         key = self.key.text().strip() or os.getenv('DEEPSEEK_API_KEY', '').strip()
         self.key.clear()
-        for control in (self.code, self.output, self.send, self.test, self.copy, self.key):
-            control.setEnabled(False)
+        self._busy(True)
         self.error.setText('正在分析代码，请稍候…')
         threading.Thread(target=_request, args=(self.out, self.code.toPlainText(), key, self.patch), daemon=True).start()
         self.timer.start(150)
@@ -116,8 +138,7 @@ class Assistant(QDialog):
         except queue.Empty:
             return
         self.timer.stop()
-        for control in (self.code, self.output, self.send, self.test, self.copy, self.key):
-            control.setEnabled(True)
+        self._busy(False)
         if error:
             self.error.setText(error)
             return
@@ -127,12 +148,12 @@ class Assistant(QDialog):
     def _show_patch(self):
         viewing = self.preview.isHidden()
         if viewing:
-            snippet, note = recording_patch(self.output.toPlainText(), self.code.toPlainText())
+            snippet, note = recording_patch(self.output.toPlainText(), self.code.toPlainText(), sdk=self.sdk.isChecked())
             self.preview.setPlainText(snippet)
             self.error.setText('建议位置 · ' + note)
         self.use.setEnabled(viewing)
         self.preview.setVisible(viewing)
-        for widget in (self.output, self.code, self.actions_row):
+        for widget in (self.output, self.code, self.actions_row, self.local, self.sdk):
             widget.setVisible(not viewing)
         self.heading.setText('本地模板 · 请先核对变量、路径与缩进' if viewing else '变量映射')
         self.hint.setText('默认追加到训练工作目录的 xiaoxi.jsonl。运行训练后，在科研监控添加该文件。'
@@ -146,6 +167,8 @@ class Assistant(QDialog):
             if self.patch:
                 return self._show_patch()
             self.cfg, self.note = candidate(self.output.toPlainText())
+            if self.editor.metric_field.currentText().strip() == self.cfg['metric']:
+                self.cfg['split'] = self.editor.split.currentData()
         except ValueError as exc:
             self.error.setText(str(exc)[:160])
             return
@@ -167,11 +190,12 @@ class Assistant(QDialog):
     def _use(self):
         if self.patch:
             QApplication.clipboard().setText(self.preview.toPlainText())
-            self.heading.setText('已复制补丁 · 仅在主进程中插入一次')
+            self.heading.setText('已复制补丁 · 请按注释分段放入主进程')
             return
         ed, cfg = self.editor, self.cfg
         changed = (ed.metric_field.currentText().strip(), ed.scale.currentData(), ed.unit.text().strip(),
                    ed.direction.currentData()) != tuple(cfg[k] for k in ('metric','scale','unit','direction'))
+        ed.split.setCurrentIndex(ed.split.findData(cfg.get('split', 'auto')))
         if changed and (ed.target.text() or ed.baseline.text() or ed.comparable.isChecked()):
             ed.comparable.setChecked(False)
             ed.target.clear()
@@ -182,7 +206,6 @@ class Assistant(QDialog):
         ed.metric_field.setCurrentText(cfg['metric'])
         ed.pattern.setText(cfg['pattern'])
         ed.unit.setText(cfg['unit'])
-        if cfg['total']:
-            ed.total.setText(str(cfg['total']))
+        ed.total.setText(str(cfg['total'] or ''))
         ed.tabs.button(0).click()
         self.accept()

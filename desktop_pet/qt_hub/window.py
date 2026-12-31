@@ -12,16 +12,17 @@ from PySide6.QtWidgets import (QApplication,QWidget,QHBoxLayout,QVBoxLayout,QScr
     QAbstractSpinBox,QDialog,QDialogButtonBox,QListWidget,QListWidgetItem,
     QMessageBox,QAbstractItemView,QGraphicsOpacityEffect,QSizeGrip)
 from shiboken6 import isValid
-from .common import button,label,CardColumns,BASE
+from .common import button,label,CardColumns,BASE,_button_icon
 from .pages import HomePage,InteractionPage,UsagePage,SettingsPage
 from .productivity import FocusPage,ShortcutsPage
 from .workbench import WorkbenchPage
 
 PAGES=[('home','小屋首页','home'),('focus','专注与事项','clock'),('interaction','动作互动','heart'),
        ('shortcuts','快捷工具','tools'),('usage','时间回顾','chart'),('settings','设置','settings'),('workbench','工作台','grid')]
+LAB_TITLES = {'home': '科研概览', 'workbench': '实验与工具'}
 STYLE='''
 QWidget { color:@ink; font-size:14px; }
-QWidget#cozyRoot, QStackedWidget, QScrollArea, QWidget#pageContent { background:transparent; }
+QWidget#cozyRoot, QStackedWidget, QScrollArea, QWidget#pageContent, QWidget#labContent { background:transparent; }
 QLabel { background:transparent; }
 QPushButton#clockFace { background:transparent; border:0; color:@ink; font:600 37px "Segoe UI"; padding:0; }
 QPushButton#clockFace:hover, QPushButton#clockFace:focus { color:@accent; }
@@ -44,10 +45,23 @@ QPushButton[studio="true"] { border-radius:9px; padding:6px; background:transpar
 QPushButton[studio="true"]:hover { background:@hover; }
 QPushButton[studio="true"]:checked { background:@card; color:@accent; border-color:@line; font-weight:600; }
 QPushButton[nav="true"]:hover:!checked { background:@soft; }
+QPushButton[nav="true"]:focus { border:1px solid @accent; }
+QWidget#labContent QPushButton[primary="true"] { background:@blue; border-color:@blue; }
+QWidget#labContent QPushButton[primary="true"]:hover { background:@blueHover; }
+QWidget#labContent QPushButton[primary="true"]:disabled { background:@disabled; border-color:@disabled; }
+QWidget#labContent QLabel[role="eyebrow"], QWidget#labContent QPushButton[stepper="true"],
+QPushButton#researchMode:checked, QWidget#labNav QPushButton:checked { color:@blueText; }
+QWidget#labContent QPushButton[timerTab="true"]:checked { background:@blueTint; color:@blueText; border-color:@blueText; }
+QWidget#labContent QSlider::handle:horizontal { border-color:@blueText; }
+QWidget#labContent QCheckBox::indicator:checked { background-color:@blue; border-color:@blue; }
+QWidget#labContent QSlider::sub-page:horizontal, QWidget#labContent QProgressBar::chunk { background:@blue; }
+QPushButton#researchMode:checked, QWidget#labNav QFrame#selection { background:@blueTint; }
+QFrame#divider { background:@line; }
+QDialog QListWidget::item { padding:8px; }
 QComboBox QAbstractItemView, QMenu { background:@card; selection-background-color:@selected; }
 QTableWidget::item { padding:3px; }
 QTableCornerButton::section { background:@soft; border:none; }
-QLabel[role="title"] { font-size:20px; font-weight:700; color:@ink; }
+QLabel[role="title"] { font-size:17px; font-weight:600; color:@ink; }
 QLabel[role="heading"] { font-size:22px; font-weight:600; color:@ink; }
 QLabel[role="error"] { font-size:12px; color:@danger; }
 QLabel[role="cardTitle"] { font-size:16px; font-weight:600; }
@@ -56,8 +70,8 @@ QLabel[role="muted"] { font-size:12px; color:@muted; }
 QLabel[role="timer"] { font-size:48px; font-weight:600; color:@ink; }
 QLabel[role="hero"] { font-size:32px; font-weight:700; }
 QLabel[role="speech"] { font-size:16px; }
-QFrame#cozyCard { background:@card; border:1px solid @line; border-radius:16px; }
-QPushButton { background:@soft; border:1px solid @line; border-radius:10px; padding:7px 11px; }
+QFrame#cozyCard { background:@card; border:1px solid @edge; border-radius:16px; }
+QPushButton { background:@soft; border:1px solid transparent; border-radius:10px; padding:7px 11px; }
 QPushButton:hover { background:@hover; border-color:@line; }
 QPushButton:pressed { background:@selected; color:@accent; }
 QPushButton:focus { border:1px solid @accent; }
@@ -103,6 +117,12 @@ def theme_style(dark):
     from desktop_pet.theme import DARK, LIGHT
     colors = (DARK if dark else LIGHT)._asdict()
     colors.update({
+        'edge': '#323750' if dark else '#edf0f7',
+        'muted': '#bdc3dc' if dark else '#59647e',
+        'blue': '#4766d5' if dark else '#385acc',
+        'blueHover': '#5474df' if dark else '#2e4fb7',
+        'blueText': '#b1c9ff' if dark else '#2b4ebc',
+        'blueTint': '#283960' if dark else '#e3ebff',
         'selected': '#393562' if dark else '#ebe8fd',
         'strip': '#1d2135' if dark else '#ebeef7',
         'field': '#191d30' if dark else '#fafbfe',
@@ -130,22 +150,60 @@ class HubWindow(QWidget):
         outer=QVBoxLayout(self);outer.setContentsMargins(20,15,20,14);outer.setSpacing(10)
         head = QHBoxLayout()
         head.setSpacing(6)
+        identity = QWidget()
+        identity_row = QHBoxLayout(identity)
+        identity_row.setContentsMargins(0, 0, 0, 0)
+        identity_row.setSpacing(8)
+        self.identity = identity
         avatar = label()
         avatar.setPixmap(self.windowIcon().pixmap(32, 32))
-        head.addWidget(avatar)
+        identity_row.addWidget(avatar)
         self.brand = label('小汐的小屋', 'title', False)
-        head.addWidget(self.brand)
+        identity_row.addWidget(self.brand)
+        identity_row.addStretch()
+        head.addWidget(identity)
+        self.mode = self.current_tool_mode = 'daily'
+        self.last_pages = {'daily': 'home', 'research': 'lab'}
+        self.last_tools = {'daily': 'presence', 'research': 'research'}
+        self.modes = QButtonGroup(self)
+        switch = QFrame()
+        switch.setObjectName('studioBar')
+        buttons = QHBoxLayout(switch)
+        buttons.setContentsMargins(4, 3, 4, 3)
+        buttons.setSpacing(2)
+        for index, (name, icon) in enumerate((('日常', 'home'), ('科研', 'lab'))):
+            option = button(name, icon)
+            option.setProperty('studio', True)
+            option.setFixedSize(84, 34)
+            if index == 1:
+                option.setObjectName('researchMode')
+            option.setCheckable(True)
+            option.setToolTip('切换到' + name + '  Ctrl+Tab')
+            self.modes.addButton(option, index)
+            buttons.addWidget(option)
+        self.modes.button(0).setChecked(True)
+        self.modes.idClicked.connect(lambda i: self.switch_mode('research' if i else 'daily'))
+        QShortcut(QKeySequence('Ctrl+Tab'), self).activated.connect(
+            lambda: self.switch_mode('daily' if self.mode == 'research' else 'research'))
+        head.addWidget(switch)
         head.addStretch()
-        all_actions=button('查找操作  Ctrl+K','tools');all_actions.clicked.connect(self.show_actions);head.addWidget(all_actions)
+        all_actions = button('查找操作', 'search')
+        all_actions.setToolTip('查找操作  Ctrl+K')
+        all_actions.clicked.connect(self.show_actions)
+        head.addWidget(all_actions)
         self.find_action = QShortcut(QKeySequence('Ctrl+K'), self)
         self.find_action.activated.connect(self.show_actions)
         self.history_button=button('通知记录','bell');self.history_button.clicked.connect(self.show_history);head.addWidget(self.history_button)
+        self.history_button.setToolTip('通知记录')
+        divider = QFrame()
+        divider.setObjectName('divider')
+        divider.setFixedSize(1, 20)
+        head.addWidget(divider)
         self.minimize_button=button('最小化','minimize');self.minimize_button.setToolTip('最小化到任务栏，点击任务栏图标恢复')
         self.minimize_button.clicked.connect(self.showMinimized);head.addWidget(self.minimize_button)
         close=button('收起','close');close.clicked.connect(self.close);head.addWidget(close);outer.addLayout(head)
         for control in (all_actions, self.history_button, self.minimize_button, close):
             control.setProperty('chrome', True)
-        for control in (self.minimize_button, close):
             control.setFixedWidth(38)
             control.setText('')
         close.setToolTip('收起小屋')
@@ -168,14 +226,7 @@ class HubWindow(QWidget):
         self.slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.stack=QStackedWidget();self.page_widgets={};self.scrolls={}
         for key,cls in [('home',HomePage),('focus',FocusPage),('interaction',InteractionPage),('shortcuts',ShortcutsPage),('usage',UsagePage),('settings',SettingsPage),('workbench',WorkbenchPage)]:
-            page = cls(self)
-            page.setObjectName('pageContent')
-            area = QScrollArea()
-            area.setWidgetResizable(True)
-            area.setViewportMargins(0, 0, 5, 0)
-            area.setWidget(page)
-            area.setFrameShape(QFrame.Shape.NoFrame)
-            self.page_widgets[key]=page;self.scrolls[key]=area;self.stack.addWidget(area)
+            self._add_page(key, cls(self))
         body.addWidget(self.stack,1);outer.addLayout(body,1)
         self.status=label('正在连接桌宠…','muted');self.status.setMinimumHeight(24)
         corner = QHBoxLayout()
@@ -191,30 +242,80 @@ class HubWindow(QWidget):
             shortcut=QShortcut(QKeySequence(f'Ctrl+{index}'),self);shortcut.activated.connect(lambda key=page:self.select_page(key));self.navigation_shortcuts.append(shortcut)
         self.nav_group.idClicked.connect(lambda index:self.select_page(self.page_names[index]));self.select_page('home')
         app=QApplication.instance();app.focusChanged.connect(self.focus_changed)
-        self.watchdog=QTimer(self);self.watchdog.timeout.connect(self.check_pending);self.watchdog.start(1000)
+        self.watchdog=QTimer(self);self.watchdog.timeout.connect(self.check_pending);self.watchdog.setInterval(1000)
         self.stack.setEnabled(preview)
+
+    def _add_page(self, key, page):
+        page.setObjectName('labContent' if key == 'lab' else 'pageContent')
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setViewportMargins(0, 0, 5, 0)
+        area.setWidget(page)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        self.page_widgets[key]=page;self.scrolls[key]=area;self.stack.addWidget(area)
+
+    def switch_mode(self, mode):
+        if self.mode == mode:
+            return
+        bench = self.page_widgets['workbench']
+        if self.current_tool_mode == self.mode:
+            self.last_tools[self.mode] = bench.key
+        self.mode = mode
+        research = mode == 'research'
+        if research and 'lab' not in self.page_widgets:
+            from .lab import LabPage
+            self._add_page('lab', LabPage(self))
+        selected = self.modes.button(int(research))
+        selected.setChecked(True)
+        if self.focusWidget() in self.modes.buttons():
+            selected.setFocus()
+        self.brand.setText('小汐研究室' if research else '小汐的小屋')
+        self.sidebar.setObjectName('labNav' if research else 'dailyNav')
+        for widget in (self.marker, *self.nav_buttons.values()):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+        self.update()
+        for key in ('interaction', 'usage'):
+            self.nav_buttons[key].setVisible(not research)
+        self.sidebar.layout().insertWidget(1 if research else 6, self.nav_buttons['workbench'])
+        self.update_sidebar()
+        self.sidebar.layout().activate()
+        self.select_page(self.last_pages[mode])
+        QTimer.singleShot(0, self, self.position_marker)
 
     def update_sidebar(self):
         compact = self.width() < 830
         self.sidebar.setFixedWidth(54 if compact else 156)
+        self.identity.setFixedWidth(self.sidebar.width() + 18)
         self.brand.setVisible(not compact)
+        tint = '#b6bdd9' if self.dark else '#616d91'
         self.status.setContentsMargins(78 if compact else 180, 0, 0, 0)
-        for key, text, _ in PAGES:
+        for key, text, icon in PAGES:
+            if self.mode == 'research':
+                text = LAB_TITLES.get(key, text)
             button = self.nav_buttons[key]
+            if key == 'home' and self.mode == 'research':
+                icon = 'lab'
+            button.setIcon(_button_icon(icon, tint))
+            button.setAccessibleName(text)
             button.setMinimumHeight(36 if self.height() < 590 else 48)
             button.setToolTip(text)
-            button.setText('' if compact else text)
+            button.setText('' if compact else '  ' + text)
             if button.property('compact') != compact:
                 button.setProperty('compact', compact)
                 button.style().unpolish(button)
                 button.style().polish(button)
         theme = '浅色模式' if self.dark else '深色模式'
+        self.theme_button.setIcon(_button_icon('sun' if self.dark else 'moon', tint))
         self.theme_button.setAccessibleName(theme)
         self.theme_button.setToolTip(theme)
         self.theme_button.setText('' if compact else theme)
 
     def resizeEvent(self,event):
-        self.update_sidebar()
+        size, old = event.size(), event.oldSize()
+        if (not old.isValid() or (size.width() < 830) != (old.width() < 830)
+                or (size.height() < 590) != (old.height() < 590)):
+            self.update_sidebar()
         super().resizeEvent(event)
         QTimer.singleShot(0, self, self.position_marker)
         self.page_widgets['home'].scene.setVisible(event.size().height() >= 555)
@@ -223,23 +324,37 @@ class HubWindow(QWidget):
         for columns in self.findChildren(CardColumns):
             columns.reflow(2 if available>=columns.breakpoint else 1)
 
-    def select_page(self,page):
+    def select_page(self, page, *, tool=None):
         aliases={'productivity':'focus','companion':'interaction','review':'usage'};page=aliases.get(page,page)
-        if page not in self.page_widgets:return
-        changed = self.stack.currentIndex() != self.page_names.index(page)
-        if changed and self.snapshot:
-            # Refresh on entry before the page becomes visible or starts its fade.
+        if self.mode == 'research':
+            if page in ('interaction', 'usage'):
+                self.switch_mode('daily')
+            elif page == 'home':
+                page = 'lab'
+        if page not in self.page_widgets:
+            return
+        bench = self.page_widgets['workbench']
+        changed = self.stack.currentWidget() != self.scrolls[page]
+        self.last_pages[self.mode] = page
+        # Open the requested tool directly so the previous panel is never built in passing.
+        if page == 'workbench' and (tool or self.current_tool_mode != self.mode):
+            self.current_tool_mode = self.mode
+            bench.update_snapshot(self.snapshot, tool or self.last_tools[self.mode])
+            self._lock_pending()
+        elif changed and self.snapshot:
             self.page_widgets[page].update_snapshot(self.snapshot)
             self._lock_pending()
-        self.stack.setCurrentIndex(self.page_names.index(page))
-        self.nav_buttons[page].setChecked(True)
+        if changed and self.stack.currentWidget().graphicsEffect():
+            self.stack.currentWidget().setGraphicsEffect(None)
+        self.stack.setCurrentWidget(self.scrolls[page])
+        self.nav_buttons['home' if page == 'lab' else page].setChecked(True)
         self.position_marker(changed and self.isVisible())
         if changed and self.isVisible() and not self.preview:
             area = self.scrolls[page]
             effect = QGraphicsOpacityEffect(area)
             area.setGraphicsEffect(effect)
             transition = QPropertyAnimation(effect, b'opacity', effect)
-            transition.setDuration(155)
+            transition.setDuration(170)
             transition.setStartValue(.72)
             transition.setEndValue(1.)
             transition.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -293,6 +408,8 @@ class HubWindow(QWidget):
         request_id=uuid.uuid4().hex
         ref=weakref.ref(source_button) if source_button is not None else None
         self.pending[request_id]=(key,ref,on_success,time.monotonic(),False);self.pending_keys[key]=request_id
+        if not self.watchdog.isActive():
+            self.watchdog.start()
         if source_button is not None:source_button.setEnabled(False)
         try:self.send_command({'id':request_id,'action':action,'payload':payload})
         except Exception as exc:
@@ -307,6 +424,8 @@ class HubWindow(QWidget):
             return
         widget=None
         pending=self.pending.pop(message.get('id'),None)
+        if not self.pending:
+            self.watchdog.stop()
         if pending:
             key,ref,callback,_,_=pending;self.pending_keys.pop(key,None);widget=ref() if ref else None
             if widget is not None and isValid(widget):widget.setEnabled(True)
@@ -337,12 +456,12 @@ class HubWindow(QWidget):
                 except RuntimeError:pass  # The user may already have dismissed the form.
 
     def _render_current(self):
-        page = self.page_names[self.stack.currentIndex()]
+        page = self.last_pages[self.mode]
         self.page_widgets[page].update_snapshot(self.snapshot)
         # A research editor may remain open during programmatic navigation.
         bench = self.page_widgets['workbench']
         panel = bench.panels['research']
-        if panel._editors and (page != 'workbench' or bench.key != 'research'):
+        if panel is not None and panel._editors and (page != 'workbench' or bench.key != 'research'):
             panel.update_snapshot(self.snapshot)
         self._lock_pending()
 
@@ -354,9 +473,11 @@ class HubWindow(QWidget):
             self.toast('数据读取已恢复。')
         previous, self.snapshot = self.snapshot, snapshot
         self.stack.setEnabled(True)
-        # Both countdown controls share revisions, but hidden pages need no tick.
+        # Hidden countdowns only need revision changes.
         if any(previous.get(k) != snapshot.get(k) for k in ('timer_revision', 'timer_options')):
-            for key in ('home', 'focus'):
+            for key in ('home', 'focus', 'lab'):
+                if key not in self.scrolls:
+                    continue
                 if self.stack.currentWidget() != self.scrolls[key]:
                     self.page_widgets[key].countdown.update_snapshot(snapshot)
         self._render_current()
@@ -424,7 +545,8 @@ class HubWindow(QWidget):
         note = label('输入关键词筛选，按回车打开，Esc 退出。', 'muted')
         layout.addWidget(note)
         revision = self.snapshot.get('timer_revision', 0)
-        choices = [(title, key, True, True) for key, title, _ in PAGES]
+        titles = LAB_TITLES if self.mode == 'research' else {}
+        choices = [(titles.get(key, title), key, True, True) for key, title, _ in PAGES]
         choices.extend((a['title'], a['id'], False, a.get('enabled', True))
                        for a in self.snapshot.get('actions', []))
         def populate(text):
@@ -537,7 +659,8 @@ class HubWindow(QWidget):
         p.fillPath(frame,QColor('#16192a' if self.dark else '#f5f7fd'))
         rail = self.sidebar.width() + 32
         background = QLinearGradient(0, 8, 0, self.height() - 8)
-        background.setColorAt(0, QColor('#23263e' if self.dark else '#f4f2ff'))
+        top = ('#1e2a44', '#edf3ff') if self.mode == 'research' else ('#26243f', '#f1efff')
+        background.setColorAt(0, QColor(top[0 if self.dark else 1]))
         background.setColorAt(.52, QColor('#1e2235' if self.dark else '#ffffff'))
         background.setColorAt(1, QColor('#1c2033' if self.dark else '#fafafe'))
         p.fillRect(8, 8, rail - 8, self.height() - 16, background)

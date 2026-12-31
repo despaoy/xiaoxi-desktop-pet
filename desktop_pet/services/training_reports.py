@@ -2,6 +2,7 @@
 from datetime import datetime
 import re
 import time
+from statistics import median
 
 _DEFAULTS = dict(minutes=0, epochs=0, breakthroughs=True, anomalies=True, daily='', quiet=True)
 _PRIORITY = {'stage': 0, 'best': 1, 'target': 2, 'warning': 3, 'stale': 4, 'done': 5}
@@ -64,7 +65,7 @@ def _digest_line(job):
     best = analysis.get('best', {})
     if best.get('value') is not None:
         body += f" · 最佳 {best['value']:.6g}{job['goal'].get('unit', '')}"
-    warning = analysis.get('anomaly')
+    warning = analysis.get('anomaly') or job.get('pace_warning')
     if warning:
         body += ' · ' + warning[:80]
     return body
@@ -73,6 +74,34 @@ def _digest_line(job):
 def _better(value, previous, direction):
     return value is not None and previous is not None and (
         (direction == 'max' and value > previous) or (direction == 'min' and value < previous))
+
+
+def _slowdown(state, log):
+    """Compare elapsed time per actual unit, even when logs skip epochs."""
+    stamp = log.get('timestamp')
+    if stamp is None or state.get('stamp') == stamp:
+        return state.get('slow', '')
+    state['stamp'] = stamp
+    for axis in ('epoch', 'step'):
+        raw = str(log.get('metrics', {}).get(axis, '')).split('/')[0]
+        if not (raw.isascii() and raw.isdigit() and len(raw) < 20):
+            continue
+        progress = int(raw)
+        anchor = state.get('anchor')
+        if not anchor or axis != anchor[0] or progress < anchor[1] or stamp <= anchor[2]:
+            state.update(anchor=(axis, progress, stamp), samples=[], slow='')
+            break
+        elapsed = stamp - anchor[2]
+        if progress > anchor[1] and elapsed >= 5:
+            state['anchor'] = axis, progress, stamp
+            recent = state['samples'] = (state['samples'] + [elapsed / (progress - anchor[1])])[-7:]
+            state['slow'] = ''
+            if len(recent) == 7:
+                center = median(recent[:5])
+                if min(recent[-2:]) > max(2 * center, max(recent[:5])):
+                    state['slow'] = f'最近两个区间每 {axis} 耗时均超此前中位数两倍，请核对训练或评测耗时'
+        break
+    return state.get('slow', '')
 
 
 class TrainingReports:
@@ -86,6 +115,7 @@ class TrainingReports:
         self.digest = digest if isinstance(digest, str) else ''
         self._pending = {}
         self._state = {}
+        self._hosts = {}
 
     def configure(self, changes):
         if not isinstance(changes, dict):
@@ -94,6 +124,7 @@ class TrainingReports:
         self.app.store.set('research.reports', opts)
         self.options = opts
         self._state.clear()
+        self._hosts.clear()
         self._pending = {k: v for k, v in self._pending.items() if v[0] not in ('stage', 'best', 'warning')}
 
     def _quiet(self):
@@ -104,6 +135,7 @@ class TrainingReports:
                     or getattr(getattr(self.app, 'presence', None), 'quiet', False) is True)))
 
     def reset(self, job):
+        job.pop('pace_warning', None)
         self._pending.pop(id(job), None)
         self._state.pop(id(job), None)
 
@@ -140,11 +172,23 @@ class TrainingReports:
         if not state or state['identity'] != identity:
             self._state[key] = dict(identity=identity, epoch=epoch, best=best, time=now,
                                     warning=warning, announced=-float('inf'), warned=-float('inf'))
+            job.pop('pace_warning', None)
+            _slowdown(self._state[key], log)
             if state:
-                self._pending.pop(key, None)
+                # A sparse log may switch from val/acc to acc although the same
+                # task just crossed its target. Keep its cooldown and quiet notice.
+                if state['identity'][0] == identity[0] and state.get('target'):
+                    self._state[key].update(announced=state['announced'], target=True)
+                else:
+                    self._pending.pop(key, None)
             return
         if job.get('fault') or job.get('stale') or log.get('status') or log.get('error'):
+            state.pop('anchor', None)
+            state.pop('slow', None)
+            job.pop('pace_warning', None)
             return
+        job['pace_warning'] = _slowdown(state, log)
+        warning = warning or job['pace_warning']
 
         if self._pending.get(key, ('',))[0] == 'stale':
             self._pending.pop(key)
@@ -180,11 +224,44 @@ class TrainingReports:
         elif due and now - state['announced'] > 1:
             self.notify(job, _progress(job), 'stage')
 
+    def _memory(self, jobs, now):
+        # Shared by all runs on a host. Never attribute a change to one process.
+        hosts = {}
+        for job in jobs:
+            alias = job.get('remote', '').casefold()
+            log = job['log']
+            if not alias or job.get('fault') or job.get('stale') or log.get('status'):
+                continue
+            gpu = log.get('gpu', {})
+            for device in gpu.get('devices', ()):
+                used = device.get('used', '')
+                if device.get('index') == 'user' and used.isascii() and used.isdigit() and len(used) <= 12:
+                    hosts.setdefault(alias, (job, gpu.get('time'), int(used)))
+        for alias in self._hosts.keys() - hosts.keys():
+            del self._hosts[alias]
+        for alias, (job, stamp, used) in hosts.items():
+            state = self._hosts.setdefault(alias, {})
+            if not stamp or stamp == state.get('stamp'):
+                continue
+            state['stamp'] = stamp
+            recent = state['values'] = (state.get('values', []) + [used])[-5:]
+            if len(recent) < 5 or now - state.get('warned', -float('inf')) < _COOLDOWN:
+                continue
+            baseline = median(recent[:3])
+            if min(recent[-2:]) >= max(baseline + 2048, baseline * 1.5):
+                state['warned'] = now
+                self.notify(job, f'{alias} · 账户可见显存连续两次明显增加，当前合计 {used} MiB', 'warning')
+
     def tick(self, jobs, now=None):
         if not jobs:
             self.close()
             return
-        active = {id(j): j for j in jobs.values() if j['config'].get('alerts', True)}
+        active = {}
+        for job in jobs.values():
+            if job['config'].get('alerts', True):
+                active[id(job)] = job
+            else:
+                job.pop('pace_warning', None)
         for table in (self._state, self._pending):
             for key in table.keys() - active.keys():
                 del table[key]
@@ -195,6 +272,8 @@ class TrainingReports:
             elif not job.get('fault'):
                 # Truncation can restart the run counter at one. Drop deferred notices too.
                 self.reset(job)
+        if self.options['anomalies']:
+            self._memory(active.values(), t)
         daily = self.options['daily']
         if daily:
             now = now or datetime.now()
@@ -217,3 +296,4 @@ class TrainingReports:
     def close(self):
         self._pending.clear()
         self._state.clear()
+        self._hosts.clear()
