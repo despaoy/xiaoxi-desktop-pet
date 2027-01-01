@@ -1,14 +1,16 @@
 """Small native Qt controls shared by the cozy hub. No application state here."""
+from functools import lru_cache
 from pathlib import Path
 from desktop_pet.services.motion import CLIPS
-from PySide6.QtCore import QSignalBlocker, QTimer, QVariantAnimation, QEasingCurve, Qt, QSize, QRectF
-from PySide6.QtGui import QMovie, QLinearGradient, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QStyle, QStylePainter, QStyleOptionButton, QFrame, QLabel, QPushButton, QHBoxLayout,
+from PySide6.QtCore import QEvent, QPointF, QSignalBlocker, QTimer, QVariantAnimation, QEasingCurve, Qt, QSize, QRectF
+from PySide6.QtGui import QMovie, QLinearGradient, QRadialGradient, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QStyle, QStylePainter, QStyleOptionButton, QFrame, QGraphicsDropShadowEffect, QLabel, QPushButton, QHBoxLayout,
                               QVBoxLayout, QWidget, QSizePolicy)
 
 BASE = Path(__file__).resolve().parents[2]
 
 
+@lru_cache(maxsize=64)
 def _button_icon(name, color):
     pix = QPixmap(44, 44); pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.scale(2, 2)
@@ -102,16 +104,50 @@ class HubButton(QPushButton):
     """Move only the painted surface, keeping the layout and hit area stable."""
     def __init__(self, text):
         super().__init__(text)
-        self.lift = QVariantAnimation(self)
-        self.lift.setDuration(120)
-        self.lift.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.lift.valueChanged.connect(lambda _: self.update())
+        self.lift = None
         self.pressed.connect(lambda: self.animate_to(1.0))
         self.released.connect(lambda: self.animate_to(-1.0 if self.underMouse() else 0.0))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.property('primary') or self.graphicsEffect() is not None:
+            return
+        effect = QGraphicsDropShadowEffect(self)
+        effect.setBlurRadius(14)
+        effect.setOffset(0, 3)
+        effect.setEnabled(self.isEnabled())
+        self.setGraphicsEffect(effect)
+        host = self.window()
+        while host.parentWidget() and not hasattr(host, 'palette_changed'):
+            host = host.parentWidget().window()
+        if hasattr(host, 'palette_changed'):
+            host.palette_changed.connect(self.refresh_glow)
+        self.refresh_glow(getattr(host, 'dark', False), getattr(host, 'mode', '') == 'research')
+
+    def refresh_glow(self, dark, research):
+        if research:
+            color = QColor(71, 102, 213, 95) if dark else QColor(79, 123, 255, 105)
+        else:
+            color = QColor(122, 104, 240, 85) if dark else QColor(139, 123, 255, 95)
+        self.graphicsEffect().setColor(color)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            effect = self.graphicsEffect()
+            if effect is not None:
+                effect.setEnabled(self.isEnabled())
 
     def animate_to(self, offset):
         if self.property('nav'):
             return
+        if self.lift is None:
+            if not offset:
+                return
+            self.lift = QVariantAnimation(self)
+            self.lift.setDuration(120)
+            self.lift.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self.lift.valueChanged.connect(lambda _: self.update())
         self.lift.stop()
         self.lift.setStartValue(self.lift.currentValue() or 0.0)
         self.lift.setEndValue(offset)
@@ -133,7 +169,8 @@ class HubButton(QPushButton):
         self.initStyleOption(option)
         option.rect.adjust(0, 1, 0, -1)
         painter = QStylePainter(self)
-        painter.translate(0, self.lift.currentValue() or 0.0)
+        if self.lift is not None:
+            painter.translate(0, self.lift.currentValue() or 0.0)
         painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
         painter.end()
 
@@ -172,24 +209,123 @@ def duration(seconds):
     return f'{h}:{m:02d}:{s:02d}' if h else f'{m:02d}:{s:02d}'
 
 
+# Shared shadow stops avoid a full-size pixel cache per card.
+_CARD_SHADOWS = (
+    tuple(QColor(108, 86, 190, i) for i in range(6, 0, -1)),
+    tuple(QColor(0, 0, 0, round(i * 1.6)) for i in range(6, 0, -1)),
+)
+
+
 class Card(QFrame):
     def __init__(self,title='',parent=None, *, margins=(18,15,18,15), spacing=10):
         super().__init__(parent);self.setObjectName('cozyCard')
-        self.layout=QVBoxLayout(self);self.layout.setContentsMargins(*margins);self.layout.setSpacing(spacing)
+        self.setProperty('painted', True)
+        left, top, right, bottom = margins
+        self.layout=QVBoxLayout(self);self.layout.setContentsMargins(left+4,top+2,right+4,bottom+8);self.layout.setSpacing(spacing)
         if title:self.layout.addWidget(label(title,'cardTitle'))
+
+    def paintEvent(self, event):
+        if not self.property('painted'):
+            super().paintEvent(event)
+            return
+        dark = getattr(self.window(), 'dark', False)
+        body = QRectF(self.rect()).adjusted(4, 2, -4, -8)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        shadow = body.translated(0, 3)
+        for i, color in enumerate(_CARD_SHADOWS[dark], 1):
+            p.setBrush(color)
+            p.drawRoundedRect(shadow.adjusted(-i, -i, i, i), 20, 20)
+        fill = QLinearGradient(body.topLeft(), body.bottomLeft())
+        if dark:
+            fill.setColorAt(0, QColor(46, 50, 78, 200))
+            fill.setColorAt(1, QColor(34, 38, 60, 170))
+        else:
+            fill.setColorAt(0, QColor(255, 255, 255, 205))
+            fill.setColorAt(1, QColor(255, 255, 255, 150))
+        edge = QLinearGradient(body.topLeft(), body.bottomLeft())
+        if dark:
+            edge.setColorAt(0, QColor(255, 255, 255, 42))
+            edge.setColorAt(1, QColor(255, 255, 255, 8))
+        else:
+            edge.setColorAt(0, QColor(255, 255, 255, 235))
+            edge.setColorAt(1, QColor(255, 255, 255, 70))
+        p.setBrush(fill)
+        p.setPen(QPen(edge, 1))
+        p.drawRoundedRect(body, 20, 20)
+        p.end()
+
+
+def aurora(width, height, ratio, dark, research):
+    """Paint the translucent pastel aurora backdrop once per size and theme."""
+    result = QPixmap(round(width * ratio), round(height * ratio))
+    result.setDevicePixelRatio(ratio)
+    result.fill(Qt.GlobalColor.transparent)
+    p = QPainter(result)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    rect = QRectF(0, 0, width, height)
+    base = QLinearGradient(0, 0, width, height)
+    if research:
+        stops = ('#161c30', '#1a2036', '#1c1f33') if dark else ('#eef3ff', '#f3f0ff', '#f5f9ff')
+    else:
+        stops = ('#1a1b30', '#221d36', '#281f33') if dark else ('#f4f0ff', '#fdf2f8', '#fff5ee')
+    base.setColorAt(0, QColor(stops[0]))
+    base.setColorAt(0.55, QColor(stops[1]))
+    base.setColorAt(1, QColor(stops[2]))
+    p.fillRect(rect, base)
+    if research:
+        orbs = (
+            (.85, .08, .45, '#2c4a8a', 80), (.08, .92, .50, '#2a3f6e', 60),
+            (.62, .62, .35, '#3b3a7a', 50), (.15, .10, .30, '#23406e', 50),
+        ) if dark else (
+            (.85, .08, .45, '#b8ccff', 140), (.08, .92, .50, '#cfe0ff', 120),
+            (.62, .62, .35, '#d8d0ff', 80), (.15, .10, .30, '#e0ecff', 80),
+        )
+    else:
+        orbs = (
+            (.85, .08, .45, '#5b4bb0', 90), (.08, .92, .50, '#7a4a6a', 70),
+            (.62, .62, .35, '#6b3f7a', 60), (.15, .10, .30, '#2f3f7a', 60),
+        ) if dark else (
+            (.85, .08, .45, '#c8b8ff', 150), (.08, .92, .50, '#ffd3b8', 130),
+            (.62, .62, .35, '#ffc2dc', 90), (.15, .10, .30, '#d9e4ff', 90),
+        )
+    for fx, fy, fr, hex_color, alpha in orbs:
+        center = QPointF(width * fx, height * fy)
+        grad = QRadialGradient(center, width * fr)
+        c = QColor(hex_color)
+        c.setAlpha(alpha)
+        grad.setColorAt(0, c)
+        c.setAlpha(0)
+        grad.setColorAt(1, c)
+        p.fillRect(rect, grad)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 255, 255, 70 if dark else 120))
+    for fx, fy, r in ((.12, .07, 4), (.28, .16, 3), (.52, .06, 5), (.71, .14, 3.5),
+                      (.88, .22, 4.5), (.39, .30, 2.5), (.94, .09, 3)):
+        p.save()
+        p.translate(width * fx, height * fy)
+        star = QPainterPath()
+        star.moveTo(0, -r)
+        star.quadTo(0, 0, r, 0)
+        star.quadTo(0, 0, 0, r)
+        star.quadTo(0, 0, -r, 0)
+        star.quadTo(0, 0, 0, -r)
+        p.drawPath(star)
+        p.restore()
+    p.end()
+    return result
 
 
 def landscape(width, height, ratio, dark, period=1):
     """Paint the static scenery once at the monitor's physical resolution."""
-    from PySide6.QtGui import QRadialGradient
-    from PySide6.QtCore import QPointF
     result = QPixmap(round(width*ratio), round(height*ratio))
     result.setDevicePixelRatio(ratio)
     result.fill(Qt.GlobalColor.transparent)
     p = QPainter(result)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     frame = QPainterPath()
-    frame.addRoundedRect(QRectF(0, 0, width, height), 19, 19)
+    frame.addRoundedRect(QRectF(0, 0, width, height), 22, 22)
     p.setPen(Qt.PenStyle.NoPen)
     sky = QLinearGradient(0, 0, 0, height)
     palette = (
@@ -279,8 +415,8 @@ def landscape(width, height, ratio, dark, period=1):
     p.fillPath(bank, QColor('#343456' if dark else '#7676ac'))
     p.resetTransform()
     veil=QLinearGradient(0,0,width*.71,0)
-    tone=QColor('#272742' if dark else '#eef0ff')
-    for t,alpha in ((0,255),(.46,241),(.78,110),(1,0)):
+    tone=QColor('#272742' if dark else '#f6f0ff')
+    for t,alpha in (((0,215),(.46,170),(.78,70),(1,0)) if dark else ((0,200),(.46,150),(.78,60),(1,0))):
         tone.setAlpha(alpha)
         veil.setColorAt(t,tone)
     p.fillRect(frame.boundingRect(), veil)
@@ -390,6 +526,11 @@ class Scene(QWidget):
             self._sky = landscape(*key)
             self._sky_key = key
         painter.drawPixmap(0, 0, self._sky)
+        outline = QPainterPath()
+        outline.addRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 22, 22)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(255, 255, 255, 30 if dark else 180), 1))
+        painter.drawPath(outline)
         frame = self.movie.currentPixmap()
         if getattr(self, 'animation_error', ''):
             painter.setPen(QColor('#b43f57'))

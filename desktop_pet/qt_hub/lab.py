@@ -156,9 +156,10 @@ class LabPage(QWidget):
         self.tasks.setContentsMargins(0, 0, 0, 0)
         self.tasks.setSpacing(12)
         banner = Card(margins=(20, 15, 20, 15), spacing=4)
+        banner.setProperty('painted', False)
         banner.setStyleSheet("""
             QFrame#cozyCard { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,
-                stop:0 #233a73,stop:1 #405ab5); border:none; border-radius:15px }
+                stop:0 #233a73,stop:1 #405ab5); border:none; border-radius:20px }
             QLabel { color:white; }
             QLabel[role="muted"] { color:#d8e4ff; }
         """)

@@ -5,14 +5,14 @@ import time
 import uuid
 import weakref
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRectF, QSettings, Qt, QTimer
-from PySide6.QtGui import QLinearGradient, QColor, QFont, QPainter, QPainterPath, QShortcut, QKeySequence, QIcon
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRectF, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QLinearGradient, QColor, QFont, QPainter, QPainterPath, QPen, QShortcut, QKeySequence, QIcon
 from PySide6.QtWidgets import (QApplication,QWidget,QHBoxLayout,QVBoxLayout,QScrollArea,
     QStackedWidget,QButtonGroup,QFrame,QLineEdit,QTextEdit,QPlainTextEdit,QComboBox,
     QAbstractSpinBox,QDialog,QDialogButtonBox,QListWidget,QListWidgetItem,
     QMessageBox,QAbstractItemView,QGraphicsOpacityEffect,QSizeGrip)
 from shiboken6 import isValid
-from .common import button,label,CardColumns,BASE,_button_icon
+from .common import aurora,button,label,CardColumns,BASE,_button_icon
 from .pages import HomePage,InteractionPage,UsagePage,SettingsPage
 from .productivity import FocusPage,ShortcutsPage
 from .workbench import WorkbenchPage
@@ -27,35 +27,36 @@ QLabel { background:transparent; }
 QPushButton#clockFace { background:transparent; border:0; color:@ink; font:600 37px "Segoe UI"; padding:0; }
 QPushButton#clockFace:hover, QPushButton#clockFace:focus { color:@accent; }
 QSpinBox#clockInput { font-size:24px; color:@accent; font-weight:600; padding:0; }
-QPushButton[timerTab="true"] { padding:4px 6px; background:@soft; color:@muted; border-radius:9px; font-size:13px; border:1px solid transparent; }
+QPushButton[timerTab="true"] { padding:4px 6px; background:@soft; color:@muted; border-radius:12px; font-size:13px; border:1px solid transparent; }
 QPushButton[timerTab="true"]:hover { background:@hover; color:@accent; }
 QPushButton[timerTab="true"]:checked { background:@selected; color:@accent; border-color:@accent; font-weight:600; }
 QPushButton[stepper="true"] { border:0; background:@soft; color:@accent; font-weight:600; border-radius:17px; padding:0; }
 QPushButton[stepper="true"]:hover { background:@selected; }
 QPushButton[stepper="true"]:disabled { color:@disabled; }
 QPushButton[timerTab="true"]:focus, QPushButton[stepper="true"]:focus { border:1px solid @accent; }
-QFrame#selection { background:@selected; border-radius:10px; }
+QFrame#selection { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 rgba(139,123,255,60), stop:1 rgba(255,158,199,45)); border:1px solid @edge; border-radius:14px; }
 QPushButton[chrome="true"] { background:transparent; border:1px solid transparent; color:@muted; padding:5px 8px; }
 QPushButton[chrome="true"]:hover { background:@selected; color:@accent; }
 QPushButton[chrome="true"]:focus { border-color:@accent; }
-QPushButton[metric="true"] { background:@card; color:@accent; padding:8px 2px; font-size:13px; font-weight:600; border-radius:12px; }
+QPushButton[metric="true"] { background:@glass; color:@accent; padding:8px 2px; font-size:13px; font-weight:600; border-radius:14px; }
 QPushButton[metric="true"]:hover { background:@selected; border-color:@accent; }
-QFrame#studioBar { background:@strip; border-radius:12px; }
-QPushButton[studio="true"] { border-radius:9px; padding:6px; background:transparent; color:@muted; border-color:transparent; }
+QFrame#studioBar { background:@strip; border:1px solid @edge; border-radius:16px; }
+QPushButton[studio="true"] { border-radius:12px; padding:6px; background:transparent; color:@muted; border-color:transparent; }
 QPushButton[studio="true"]:hover { background:@hover; }
-QPushButton[studio="true"]:checked { background:@card; color:@accent; border-color:@line; font-weight:600; }
+QPushButton[studio="true"]:checked { background:@card; color:@accent; border-color:transparent; font-weight:600; }
 QPushButton[nav="true"]:hover:!checked { background:@soft; }
 QPushButton[nav="true"]:focus { border:1px solid @accent; }
-QWidget#labContent QPushButton[primary="true"] { background:@blue; border-color:@blue; }
-QWidget#labContent QPushButton[primary="true"]:hover { background:@blueHover; }
-QWidget#labContent QPushButton[primary="true"]:disabled { background:@disabled; border-color:@disabled; }
+QWidget#labContent QPushButton[primary="true"] { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @blue1, stop:1 @blue2); border:none; border-radius:14px; }
+QWidget#labContent QPushButton[primary="true"]:hover { background:@blueHover; border:none; }
+QWidget#labContent QPushButton[primary="true"]:disabled { background:@disabled; border:none; }
 QWidget#labContent QLabel[role="eyebrow"], QWidget#labContent QPushButton[stepper="true"],
 QPushButton#researchMode:checked, QWidget#labNav QPushButton:checked { color:@blueText; }
 QWidget#labContent QPushButton[timerTab="true"]:checked { background:@blueTint; color:@blueText; border-color:@blueText; }
 QWidget#labContent QSlider::handle:horizontal { border-color:@blueText; }
-QWidget#labContent QCheckBox::indicator:checked { background-color:@blue; border-color:@blue; }
-QWidget#labContent QSlider::sub-page:horizontal, QWidget#labContent QProgressBar::chunk { background:@blue; }
-QPushButton#researchMode:checked, QWidget#labNav QFrame#selection { background:@blueTint; }
+QWidget#labContent QCheckBox::indicator:checked { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @blue1, stop:1 @blue2); border:none; }
+QWidget#labContent QSlider::sub-page:horizontal, QWidget#labContent QProgressBar::chunk { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @blue1, stop:1 @blue2); }
+QPushButton#researchMode:checked { background:@blueTint; }
+QWidget#labNav QFrame#selection { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 rgba(79,123,255,55), stop:1 rgba(127,178,255,35)); border:1px solid @edge; border-radius:14px; }
 QFrame#divider { background:@line; }
 QDialog QListWidget::item { padding:8px; }
 QComboBox QAbstractItemView, QMenu { background:@card; selection-background-color:@selected; }
@@ -70,19 +71,20 @@ QLabel[role="muted"] { font-size:12px; color:@muted; }
 QLabel[role="timer"] { font-size:48px; font-weight:600; color:@ink; }
 QLabel[role="hero"] { font-size:32px; font-weight:700; }
 QLabel[role="speech"] { font-size:16px; }
-QFrame#cozyCard { background:@card; border:1px solid @edge; border-radius:16px; }
-QPushButton { background:@soft; border:1px solid transparent; border-radius:10px; padding:7px 11px; }
-QPushButton:hover { background:@hover; border-color:@line; }
+QFrame#cozyCard { background:@glass; border:1px solid @edge; border-radius:20px; }
+QFrame#cozyCard[painted="true"] { background:transparent; border:none; }
+QPushButton { background:@soft; border:1px solid transparent; border-radius:12px; padding:7px 11px; }
+QPushButton:hover { background:@hover; border-color:@edge; }
 QPushButton:pressed { background:@selected; color:@accent; }
 QPushButton:focus { border:1px solid @accent; }
 QPushButton:disabled { color:@disabled; background:@soft; border-color:@line; }
-QPushButton[primary="true"] { color:white; background:@primary; border:1px solid @primary; font-weight:600; }
-QPushButton[primary="true"]:hover { background:@active; border-color:@active; }
-QPushButton[primary="true"]:disabled { background:@disabled; border-color:@disabled; }
+QPushButton[primary="true"] { color:white; border:none; font-weight:600; background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @grad1, stop:1 @grad2); border-radius:14px; }
+QPushButton[primary="true"]:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @grad1h, stop:1 @grad2h); border:none; }
+QPushButton[primary="true"]:disabled { background:@disabled; border:none; }
 QPushButton[nav="true"] { text-align:left; padding:12px 10px; border:1px solid transparent; background:transparent; }
 QPushButton[nav="true"][compact="true"] { text-align:center; padding:4px; }
 QPushButton[nav="true"]:checked { background:transparent; color:@accent; font-weight:600; }
-QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QDateTimeEdit { background:@field; border:1px solid @line; border-radius:8px; padding:7px; selection-background-color:@selected; min-height:20px; }
+QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QDateTimeEdit { background:@field; border:1px solid @line; border-radius:12px; padding:7px 9px; selection-background-color:@selected; min-height:20px; }
 QDateTimeEdit QLineEdit, QSpinBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }
 QTimeEdit { min-height:26px; font-weight:600; color:@accent; }
 QTimeEdit::up-button, QTimeEdit::down-button { width:22px; }
@@ -91,21 +93,21 @@ QComboBox::drop-down { border:0; width:26px; }
 QComboBox::down-arrow { image:url("UI_ROOT/expand.svg"); width:14px; height:14px; }
 QComboBox { padding-right:25px; }
 QCheckBox { spacing:9px; padding:5px 1px; }
-QCheckBox::indicator { width:18px; height:18px; border-radius:5px; border:1px solid @disabled; background:@card; }
-QCheckBox::indicator:checked { background:@primary; border:1px solid @primary; image:url("UI_ROOT/check.svg"); }
+QCheckBox::indicator { width:18px; height:18px; border-radius:6px; border:1px solid @disabled; background:@card; }
+QCheckBox::indicator:checked { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @grad1, stop:1 @grad2); border:none; image:url("UI_ROOT/check.svg"); }
 QCheckBox:disabled { color:@disabled; }
-QSlider::groove:horizontal { height:6px; background:@soft; border-radius:3px; }
-QSlider::sub-page:horizontal { background:@primary; border-radius:3px; }
-QSlider::handle:horizontal { width:18px; margin:-6px 0; border:2px solid @primary; border-radius:9px; background:@card; }
-QProgressBar { border:none; border-radius:5px; background:@soft; min-height:9px; }
-QProgressBar::chunk { background:@accent; border-radius:5px; }
+QSlider::groove:horizontal { height:8px; background:@soft; border-radius:4px; }
+QSlider::sub-page:horizontal { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @grad1, stop:1 @grad2); border-radius:4px; }
+QSlider::handle:horizontal { width:18px; margin:-5px 0; border:2px solid @grad1; border-radius:9px; background:@card; }
+QProgressBar { border:none; border-radius:6px; background:@soft; min-height:9px; }
+QProgressBar::chunk { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @grad1, stop:1 @grad2); border-radius:6px; }
 QScrollArea { border:none; }
 QScrollBar:vertical { background:transparent; width:8px; margin:3px 0; }
 QScrollBar::handle:vertical { background:@line; border-radius:4px; min-height:28px; }
 QScrollBar::handle:vertical:hover { background:@disabled; }
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }
 QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:transparent; }
-QTableWidget,QListWidget { background:@card; border:1px solid @line; border-radius:10px; gridline-color:@line; }
+QTableWidget,QListWidget { background:@glass; border:1px solid @edge; border-radius:14px; gridline-color:@line; }
 QHeaderView::section { background:@soft; padding:7px; border:none; color:@muted; }
 QTableWidget::item:selected,QListWidget::item:selected { background:@selected; color:@ink; }
 QDialog { background:@base; }
@@ -117,23 +119,32 @@ def theme_style(dark):
     from desktop_pet.theme import DARK, LIGHT
     colors = (DARK if dark else LIGHT)._asdict()
     colors.update({
-        'edge': '#323750' if dark else '#edf0f7',
+        'glass': 'rgba(40,44,70,175)' if dark else 'rgba(255,255,255,165)',
+        'edge': 'rgba(255,255,255,28)' if dark else 'rgba(255,255,255,215)',
+        'soft': 'rgba(255,255,255,14)' if dark else 'rgba(110,92,210,16)',
+        'hover': 'rgba(193,181,255,34)' if dark else 'rgba(139,123,255,30)',
+        'selected': 'rgba(160,140,255,52)' if dark else 'rgba(139,123,255,42)',
+        'line': 'rgba(255,255,255,30)' if dark else 'rgba(110,100,180,40)',
+        'field': 'rgba(18,21,38,165)' if dark else 'rgba(255,255,255,190)',
+        'strip': 'rgba(255,255,255,12)' if dark else 'rgba(255,255,255,110)',
+        'grad1': '#7a68f0' if dark else '#8b7bff',
+        'grad2': '#e98bb8' if dark else '#ff9ec7',
+        'grad1h': '#8a7af5' if dark else '#9a8cff',
+        'grad2h': '#f29cc4' if dark else '#ffb0d3',
+        'blue1': '#4766d5' if dark else '#4f7bff',
+        'blue2': '#6f95f0' if dark else '#7fb2ff',
         'muted': '#bdc3dc' if dark else '#59647e',
-        'blue': '#4766d5' if dark else '#385acc',
         'blueHover': '#5474df' if dark else '#2e4fb7',
         'blueText': '#b1c9ff' if dark else '#2b4ebc',
         'blueTint': '#283960' if dark else '#e3ebff',
-        'selected': '#393562' if dark else '#ebe8fd',
-        'strip': '#1d2135' if dark else '#ebeef7',
-        'field': '#191d30' if dark else '#fafbfe',
         'base': '#16192a' if dark else '#f5f7fd',
-        'primary': '#7057cd' if dark else '#6752cb',
-        'active': '#775ed7' if dark else '#5742bb',
     })
     return re.sub(r'@(\w+)', lambda match: colors[match[1]], STYLE).replace('UI_ROOT', (BASE/'assets/ui').as_posix())
 
 
 class HubWindow(QWidget):
+    palette_changed = Signal(bool, bool)
+
     def __init__(self,send_command,on_hide=None,preview=False,*,on_minimized=None):
         super().__init__();self.send_command=send_command;self.on_hide=on_hide;self.preview=preview
         self.on_minimized = on_minimized
@@ -281,6 +292,7 @@ class HubWindow(QWidget):
         self.update_sidebar()
         self.sidebar.layout().activate()
         self.select_page(self.last_pages[mode])
+        self.palette_changed.emit(self.dark, self.mode == 'research')
         QTimer.singleShot(0, self, self.position_marker)
 
     def update_sidebar(self):
@@ -383,6 +395,7 @@ class HubWindow(QWidget):
         if not self.preview:
             self.preferences.setValue('dark', self.dark)
         self.setStyleSheet(theme_style(self.dark))
+        self.palette_changed.emit(self.dark, self.mode == 'research')
         self.update()
         QTimer.singleShot(0, self, self.position_marker)
 
@@ -588,6 +601,7 @@ class HubWindow(QWidget):
         search.setFocus()
 
     def hideEvent(self,event):
+        self._aurora = self._aurora_key = self._alternate = None
         # Owned editors are top-level Qt windows: hide them too, but retain drafts.
         self.suspended_dialogs=[d for d in self.findChildren(QDialog) if isValid(d) and d.isVisible()]
         for dialog in self.suspended_dialogs:dialog.hide()
@@ -651,22 +665,34 @@ class HubWindow(QWidget):
     def paintEvent(self,event):
         p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
         for i in range(8,0,-1):
-            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(91,66,112,max(1,12-i)))
+            p.setPen(Qt.PenStyle.NoPen);p.setBrush(QColor(120,96,200,max(1,12-i)))
             p.drawRoundedRect(QRectF(8-i/2,8-i/2,self.width()-16+i,self.height()-16+i),24,24)
         frame = QPainterPath()
         frame.addRoundedRect(QRectF(8,8,self.width()-16,self.height()-16),22,22)
         p.setClipPath(frame)
-        p.fillPath(frame,QColor('#16192a' if self.dark else '#f5f7fd'))
+        w = max(1, self.width() - 16)
+        h = max(1, self.height() - 16)
+        key = (w, h, self.devicePixelRatioF(), self.dark, self.mode == 'research')
+        previous = getattr(self, '_aurora_key', None)
+        if previous != key:
+            # Only keep the alternate mode at the same size, up to 4 MiB.
+            if previous and previous[:-1] == key[:-1] and w*h*key[2]**2 <= 1024**2:
+                self._alternate, self._aurora = self._aurora, self._alternate or aurora(*key)
+            else:
+                self._alternate, self._aurora = None, aurora(*key)
+            self._aurora_key = key
+        p.drawPixmap(8, 8, self._aurora)
         rail = self.sidebar.width() + 32
-        background = QLinearGradient(0, 8, 0, self.height() - 8)
-        top = ('#1e2a44', '#edf3ff') if self.mode == 'research' else ('#26243f', '#f1efff')
-        background.setColorAt(0, QColor(top[0 if self.dark else 1]))
-        background.setColorAt(.52, QColor('#1e2235' if self.dark else '#ffffff'))
-        background.setColorAt(1, QColor('#1c2033' if self.dark else '#fafafe'))
-        p.fillRect(8, 8, rail - 8, self.height() - 16, background)
-        p.setPen(QColor('#353b52' if self.dark else '#e4e7f1'))
+        p.fillRect(8, 8, rail - 8, h, QColor(255, 255, 255, 8 if self.dark else 70))
+        divider = QLinearGradient(rail, 8, rail, self.height() - 8)
+        peak = 30 if self.dark else 120
+        divider.setColorAt(0, QColor(255, 255, 255, 0))
+        divider.setColorAt(.5, QColor(255, 255, 255, peak))
+        divider.setColorAt(1, QColor(255, 255, 255, 0))
+        p.setPen(QPen(divider, 1))
         p.drawLine(rail,8,rail,self.height()-8)
         p.setClipping(False)
         p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 30 if self.dark else 200), 1))
         p.drawPath(frame)
         p.end()
