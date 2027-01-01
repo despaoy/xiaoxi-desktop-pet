@@ -19,7 +19,7 @@ def _clear_rows(layout):
 class TodayCard(Card):
     """Shared tasks and next reminder for daily and research views."""
     def __init__(self, owner):
-        super().__init__()
+        super().__init__(bare=True)
         self.owner = owner
         manage = button('管理', 'edit')
         manage.setProperty('chrome', True)
@@ -119,7 +119,7 @@ class HomePage(QWidget):
         self.columns = 0
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(12)
+        outer.setSpacing(8)
         self.scene = Scene('home')
         self.scene.setMinimumHeight(148)
         self.scene.setMaximumHeight(282)
@@ -131,7 +131,7 @@ class HomePage(QWidget):
         self.next_reminder = self.today.next_reminder
         self.reminder_time = self.today.reminder_time
         outer.addWidget(CardColumns(self.countdown, self.today, breakpoint=715))
-        self.fav_card = Card(margins=(18, 8, 18, 14), spacing=5)
+        self.fav_card = Card(margins=(18, 8, 18, 14), spacing=5, bare=True)
         self.favorites = QGridLayout()
         edit = button('编辑', 'edit')
         edit.setFixedWidth(76)
@@ -143,6 +143,7 @@ class HomePage(QWidget):
         self.fav_card.layout.addLayout(self.favorites)
         outer.addWidget(self.fav_card)
         self.input = QLineEdit()
+        self.input.setObjectName('commandInput')
         self.input.setPlaceholderText('输入指令，如「10 分钟后提醒我喝水」')
         self.input.setClearButtonEnabled(True)
         self.input.setMinimumHeight(26)

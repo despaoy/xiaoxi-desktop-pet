@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSettings, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
 )
@@ -177,6 +177,27 @@ def label(text, color, size=13, bold=False):
     return widget
 
 
+def _round_pixmap(pix, logical=32, ratio=1.0):
+    px = round(logical * ratio)
+    result = QPixmap(px, px)
+    result.setDevicePixelRatio(ratio)
+    result.fill(Qt.transparent)
+    with QPainter(result) as painter:
+        painter.setRenderHint(QPainter.Antialiasing)
+        clip = QPainterPath()
+        clip.addEllipse(QRectF(1, 1, logical - 2, logical - 2))
+        painter.setClipPath(clip)
+        scaled = pix.scaled(px, px, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        scaled.setDevicePixelRatio(ratio)
+        painter.drawPixmap((logical - scaled.width() / ratio) / 2,
+                           (logical - scaled.height() / ratio) / 2, scaled)
+        painter.setClipping(False)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(255, 255, 255, 220), 1.5))
+        painter.drawEllipse(QRectF(1, 1, logical - 2, logical - 2))
+    return result
+
+
 class Button(QAbstractButton):
     def __init__(self, menu, title, icon, callback, *, tile=False, category=None, danger=False,
                  enabled=True, flyout=False, flat=False):
@@ -184,10 +205,14 @@ class Button(QAbstractButton):
         self.menu, self.category = menu, category
         self.tile, self.danger, self.flyout = tile, danger, flyout
         self.flat = flat
+        self.stacked = tile and not flat and bool(icon)
         self.symbol = icon
         self.setText(title)
         self.setFont(menu_font(12 if tile else 13))
-        self.setFixedHeight(max(28, self.fontMetrics().height() * len(title.splitlines()) + 8))
+        if self.stacked:
+            self.setFixedHeight(34 + self.fontMetrics().height() * len(title.splitlines()) + 6)
+        else:
+            self.setFixedHeight(max(28, self.fontMetrics().height() * len(title.splitlines()) + 8))
         self.setEnabled(enabled)
         self.setFocusPolicy(Qt.StrongFocus)
         if enabled:
@@ -220,11 +245,11 @@ class Button(QAbstractButton):
         active = (self.hasFocus() or self.underMouse() or self is self.menu.active_anchor) and self.isEnabled()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        if active or (self.tile and not self.flat):
+        if active or (self.tile and not self.flat and not self.stacked):
             fill = (colors.warning if self.danger else colors.hover) if active else colors.soft
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(fill))
-            painter.drawRoundedRect(self.rect(), 8, 8)
+            painter.drawRoundedRect(self.rect(), 12 if self.stacked else 10, 12 if self.stacked else 10)
         ink = colors.accent if active else colors.ink
         accent = colors.accent
         if self.danger:
@@ -233,6 +258,15 @@ class Button(QAbstractButton):
             painter.translate(0, 1)
         if not self.isEnabled():
             ink = accent = colors.disabled
+        if self.stacked:
+            cx = self.width() / 2
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(colors.card if active else colors.soft))
+            painter.drawEllipse(QPointF(cx, 18), 14, 14)
+            draw_menu_icon(painter, cx - 9, 9, self.symbol, 18, accent)
+            painter.setPen(QColor(ink))
+            painter.drawText(self.rect().adjusted(0, 34, 0, 0), Qt.AlignHCenter | Qt.AlignTop, self.text())
+            return
         size = 16 if self.tile else 18
         left = 8
         if self.tile:
@@ -309,18 +343,19 @@ class MenuTimer(QWidget):
 
 
 class Card(QWidget):
-    def __init__(self, app, width, *, inset=8, radius=12, palette=None):
+    RADIUS = 16
+
+    def __init__(self, app, width, *, inset=8, palette=None):
         super().__init__(app.root, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
                          Qt.NoDropShadowWindowHint)
         self.app = app
         self.colors = palette or menu_palette()
-        self.radius = radius
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setFixedWidth(width)
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(inset, inset, inset, inset)
+        self.body.setContentsMargins(inset, inset + 1, inset, inset + 3)
         self.body.setSpacing(4)
         self.placement_area = bounds(app.root.screen().availableGeometry())
         self.placement_obstacles = []
@@ -329,9 +364,26 @@ class Card(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setBrush(QColor(self.colors.card))
-        painter.setPen(QColor(self.colors.line))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), self.radius, self.radius)
+        dark = self.colors is DARK
+        body = QRectF(self.rect()).adjusted(4, 3, -4, -5)
+        r = self.RADIUS
+        painter.setPen(Qt.NoPen)
+        for i in range(1, 4):
+            alpha = 30 - 8 * i if dark else 14 - 4 * i
+            color = QColor(0, 0, 0, alpha) if dark else QColor(60, 40, 120, alpha)
+            painter.setBrush(color)
+            painter.drawRoundedRect(body.translated(0, 1.5).adjusted(-i, -i, i, i), r + i, r + i)
+        fill = QLinearGradient(body.topLeft(), body.bottomLeft())
+        fill.setColorAt(0, QColor(self.colors.card))
+        fill.setColorAt(1, QColor(self.colors.soft))
+        edge = QColor(self.colors.line)
+        edge.setAlpha(150)
+        painter.setBrush(fill)
+        painter.setPen(QPen(edge, 1))
+        painter.drawRoundedRect(body, r, r)
+        painter.setPen(QPen(QColor(255, 255, 255, 28 if dark else 200), 1))
+        painter.drawLine(QPointF(body.left() + r, body.top() + 0.5),
+                         QPointF(body.right() - r, body.top() + 0.5))
 
     def add_rows(self, rows):
         self.rows = rows
@@ -340,7 +392,7 @@ class Card(QWidget):
         self.scroll.setFocusPolicy(Qt.NoFocus)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.setStyleSheet(f"""
-            QScrollArea, QScrollArea > QWidget > QWidget {{ border: none; background:{self.colors.card}; }}
+            QScrollArea, QScrollArea > QWidget > QWidget {{ border: none; background:transparent; }}
             QScrollBar:vertical {{ width: 7px; background:transparent; }}
             QScrollBar::handle:vertical {{ background:{self.colors.line}; min-height:18px; border-radius:3px; }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
@@ -505,7 +557,9 @@ class ContextMenu(Card):
     def _divider(self):
         line = QWidget()
         line.setFixedHeight(1)
-        line.setStyleSheet(f'background:{self.colors.line}')
+        line.setStyleSheet(
+            f'background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 transparent, stop:0.5 {self.colors.line}, stop:1 transparent)'
+        )
         self.body.addWidget(line)
 
     def _header(self):
@@ -516,8 +570,8 @@ class ContextMenu(Card):
         self.avatar.setAlignment(Qt.AlignCenter)
         portrait = QPixmap(str(BASE / 'assets/ui/menu-portrait-lavender.png'))
         if not portrait.isNull():
-            self.avatar.setPixmap(portrait)
-            self.avatar.setScaledContents(True)
+            ratio = max(1.0, self.devicePixelRatioF())
+            self.avatar.setPixmap(_round_pixmap(portrait, 32, ratio))
         header.addWidget(self.avatar)
         header.addSpacing(5)
         status = '免打扰' if self.app.store.get('dnd', False) else '专注中' if getattr(self.app, 'focused', False) else '小汐'

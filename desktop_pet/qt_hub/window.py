@@ -26,15 +26,15 @@ QWidget#cozyRoot, QStackedWidget, QScrollArea, QWidget#pageContent, QWidget#labC
 QLabel { background:transparent; }
 QPushButton#clockFace { background:transparent; border:0; color:@ink; font:600 37px "Segoe UI"; padding:0; }
 QPushButton#clockFace:hover, QPushButton#clockFace:focus { color:@accent; }
-QSpinBox#clockInput { font-size:24px; color:@accent; font-weight:600; padding:0; }
-QPushButton[timerTab="true"] { padding:4px 6px; background:@soft; color:@muted; border-radius:12px; font-size:13px; border:1px solid transparent; }
-QPushButton[timerTab="true"]:hover { background:@hover; color:@accent; }
-QPushButton[timerTab="true"]:checked { background:@selected; color:@accent; border-color:@accent; font-weight:600; }
-QPushButton[stepper="true"] { border:0; background:@soft; color:@accent; font-weight:600; border-radius:17px; padding:0; }
+QPushButton[timerTab="true"] { padding:4px 6px; background:transparent; color:@muted; border:none; border-bottom:2px solid transparent; border-radius:0; font-size:13px; }
+QPushButton[timerTab="true"]:hover { color:@accent; background:transparent; }
+QPushButton[timerTab="true"]:focus { border-bottom:2px solid @line; }
+QPushButton[timerTab="true"]:checked { color:@accent; font-weight:600; border-bottom:2px solid @grad1; background:transparent; }
+QPushButton[stepper="true"] { border:0; background:@soft; color:@accent; font-weight:600; border-radius:18px; padding:0; }
 QPushButton[stepper="true"]:hover { background:@selected; }
 QPushButton[stepper="true"]:disabled { color:@disabled; }
-QPushButton[timerTab="true"]:focus, QPushButton[stepper="true"]:focus { border:1px solid @accent; }
-QFrame#selection { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 rgba(139,123,255,60), stop:1 rgba(255,158,199,45)); border:1px solid @edge; border-radius:14px; }
+QPushButton[stepper="true"]:focus { border:1px solid @accent; }
+QFrame#selection { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 rgba(139,123,255,70), stop:0.55 rgba(255,158,199,0)); border:none; border-left:3px solid @grad1; border-radius:0; }
 QPushButton[chrome="true"] { background:transparent; border:1px solid transparent; color:@muted; padding:5px 8px; }
 QPushButton[chrome="true"]:hover { background:@selected; color:@accent; }
 QPushButton[chrome="true"]:focus { border-color:@accent; }
@@ -44,19 +44,19 @@ QFrame#studioBar { background:@strip; border:1px solid @edge; border-radius:16px
 QPushButton[studio="true"] { border-radius:12px; padding:6px; background:transparent; color:@muted; border-color:transparent; }
 QPushButton[studio="true"]:hover { background:@hover; }
 QPushButton[studio="true"]:checked { background:@card; color:@accent; border-color:transparent; font-weight:600; }
-QPushButton[nav="true"]:hover:!checked { background:@soft; }
+QPushButton[nav="true"]:hover:!checked { background:transparent; color:@accent; }
 QPushButton[nav="true"]:focus { border:1px solid @accent; }
 QWidget#labContent QPushButton[primary="true"] { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @blue1, stop:1 @blue2); border:none; border-radius:14px; }
 QWidget#labContent QPushButton[primary="true"]:hover { background:@blueHover; border:none; }
 QWidget#labContent QPushButton[primary="true"]:disabled { background:@disabled; border:none; }
 QWidget#labContent QLabel[role="eyebrow"], QWidget#labContent QPushButton[stepper="true"],
 QPushButton#researchMode:checked, QWidget#labNav QPushButton:checked { color:@blueText; }
-QWidget#labContent QPushButton[timerTab="true"]:checked { background:@blueTint; color:@blueText; border-color:@blueText; }
+QWidget#labContent QPushButton[timerTab="true"]:checked { background:transparent; color:@blueText; border-bottom:2px solid @blueText; }
 QWidget#labContent QSlider::handle:horizontal { border-color:@blueText; }
 QWidget#labContent QCheckBox::indicator:checked { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @blue1, stop:1 @blue2); border:none; }
 QWidget#labContent QSlider::sub-page:horizontal, QWidget#labContent QProgressBar::chunk { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @blue1, stop:1 @blue2); }
 QPushButton#researchMode:checked { background:@blueTint; }
-QWidget#labNav QFrame#selection { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 rgba(79,123,255,55), stop:1 rgba(127,178,255,35)); border:1px solid @edge; border-radius:14px; }
+QWidget#labNav QFrame#selection { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 rgba(79,123,255,65), stop:0.55 rgba(127,178,255,0)); border:none; border-left:3px solid @blue1; border-radius:0; }
 QFrame#divider { background:@line; }
 QDialog QListWidget::item { padding:8px; }
 QComboBox QAbstractItemView, QMenu { background:@card; selection-background-color:@selected; }
@@ -71,24 +71,29 @@ QLabel[role="muted"] { font-size:12px; color:@muted; }
 QLabel[role="timer"] { font-size:48px; font-weight:600; color:@ink; }
 QLabel[role="hero"] { font-size:32px; font-weight:700; }
 QLabel[role="speech"] { font-size:16px; }
-QFrame#cozyCard { background:@glass; border:1px solid @edge; border-radius:20px; }
-QFrame#cozyCard[painted="true"] { background:transparent; border:none; }
-QPushButton { background:@soft; border:1px solid transparent; border-radius:12px; padding:7px 11px; }
-QPushButton:hover { background:@hover; border-color:@edge; }
-QPushButton:pressed { background:@selected; color:@accent; }
-QPushButton:focus { border:1px solid @accent; }
-QPushButton:disabled { color:@disabled; background:@soft; border-color:@line; }
+QFrame#cozyCard { background:transparent; border:none; }
+QPushButton { background:transparent; border:1px solid transparent; border-radius:12px; padding:7px 11px; color:@accent; font-weight:500; }
+QPushButton:hover { background:@ghostHover; border-color:transparent; color:@accent; }
+QPushButton:pressed { background:@ghostPress; color:@accent; }
+QPushButton:focus { border:1px solid @accent; background:@hover; }
+QPushButton:disabled { color:@disabled; background:transparent; border-color:transparent; }
+QDialog QPushButton { background:@soft; color:@ink; }
+QDialog QPushButton:hover { background:@hover; }
 QPushButton[primary="true"] { color:white; border:none; font-weight:600; background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @grad1, stop:1 @grad2); border-radius:14px; }
 QPushButton[primary="true"]:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 @grad1h, stop:1 @grad2h); border:none; }
 QPushButton[primary="true"]:disabled { background:@disabled; border:none; }
-QPushButton[nav="true"] { text-align:left; padding:12px 10px; border:1px solid transparent; background:transparent; }
+QPushButton[nav="true"] { text-align:left; padding:12px 10px; border:1px solid transparent; background:transparent; color:@ink; }
 QPushButton[nav="true"][compact="true"] { text-align:center; padding:4px; }
 QPushButton[nav="true"]:checked { background:transparent; color:@accent; font-weight:600; }
 QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QSpinBox,QDoubleSpinBox,QDateTimeEdit { background:@field; border:1px solid @line; border-radius:12px; padding:7px 9px; selection-background-color:@selected; min-height:20px; }
+QLineEdit#commandInput { background:transparent; border:none; border-bottom:1px solid @line; border-radius:0; padding:7px 2px; }
+QLineEdit#commandInput:focus { border-bottom:2px solid @accent; }
 QDateTimeEdit QLineEdit, QSpinBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }
 QTimeEdit { min-height:26px; font-weight:600; color:@accent; }
 QTimeEdit::up-button, QTimeEdit::down-button { width:22px; }
 QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QSpinBox:focus,QTimeEdit:focus { border:1px solid @accent; }
+QSpinBox#clockInput { font-size:26px; color:@accent; font-weight:600; padding:0; background:transparent; border:none; border-bottom:2px solid @accent; border-radius:0; }
+QSpinBox#clockInput:focus { border:none; border-bottom:2px solid @accent; }
 QComboBox::drop-down { border:0; width:26px; }
 QComboBox::down-arrow { image:url("UI_ROOT/expand.svg"); width:14px; height:14px; }
 QComboBox { padding-right:25px; }
@@ -123,6 +128,8 @@ def theme_style(dark):
         'edge': 'rgba(255,255,255,28)' if dark else 'rgba(255,255,255,215)',
         'soft': 'rgba(255,255,255,14)' if dark else 'rgba(110,92,210,16)',
         'hover': 'rgba(193,181,255,34)' if dark else 'rgba(139,123,255,30)',
+        'ghostHover': 'rgba(193,181,255,56)' if dark else 'rgba(139,123,255,52)',
+        'ghostPress': 'rgba(193,181,255,76)' if dark else 'rgba(139,123,255,72)',
         'selected': 'rgba(160,140,255,52)' if dark else 'rgba(139,123,255,42)',
         'line': 'rgba(255,255,255,30)' if dark else 'rgba(110,100,180,40)',
         'field': 'rgba(18,21,38,165)' if dark else 'rgba(255,255,255,190)',
@@ -683,7 +690,6 @@ class HubWindow(QWidget):
             self._aurora_key = key
         p.drawPixmap(8, 8, self._aurora)
         rail = self.sidebar.width() + 32
-        p.fillRect(8, 8, rail - 8, h, QColor(255, 255, 255, 8 if self.dark else 70))
         divider = QLinearGradient(rail, 8, rail, self.height() - 8)
         peak = 30 if self.dark else 120
         divider.setColorAt(0, QColor(255, 255, 255, 0))

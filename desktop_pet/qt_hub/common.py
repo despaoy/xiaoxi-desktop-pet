@@ -217,11 +217,13 @@ _CARD_SHADOWS = (
 
 
 class Card(QFrame):
-    def __init__(self,title='',parent=None, *, margins=(18,15,18,15), spacing=10):
+    def __init__(self,title='',parent=None, *, margins=(18,15,18,15), spacing=10, bare=False):
         super().__init__(parent);self.setObjectName('cozyCard')
-        self.setProperty('painted', True)
+        self.setProperty('painted', not bare)
         left, top, right, bottom = margins
-        self.layout=QVBoxLayout(self);self.layout.setContentsMargins(left+4,top+2,right+4,bottom+8);self.layout.setSpacing(spacing)
+        self.layout=QVBoxLayout(self)
+        self.layout.setContentsMargins(left+4,top+2,right+4,bottom+(2 if bare else 8))
+        self.layout.setSpacing(spacing)
         if title:self.layout.addWidget(label(title,'cardTitle'))
 
     def paintEvent(self, event):
@@ -420,6 +422,14 @@ def landscape(width, height, ratio, dark, period=1):
         tone.setAlpha(alpha)
         veil.setColorAt(t,tone)
     p.fillRect(frame.boundingRect(), veil)
+    # Bleed the bottom edge smoothly into the aurora background.
+    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    fade = QLinearGradient(0, 0, 0, height)
+    fade.setColorAt(0, QColor(0, 0, 0, 255))
+    fade.setColorAt(0.62, QColor(0, 0, 0, 255))
+    fade.setColorAt(1, QColor(0, 0, 0, 0))
+    p.fillRect(frame.boundingRect(), fade)
+    p.setCompositionMode(QPainter.CompositionMode_SourceOver)
     # Round the illustration in one pass to avoid layered fringes on the corners.
     p.setCompositionMode(QPainter.CompositionMode_Clear)
     corners = QPainterPath()
@@ -526,11 +536,6 @@ class Scene(QWidget):
             self._sky = landscape(*key)
             self._sky_key = key
         painter.drawPixmap(0, 0, self._sky)
-        outline = QPainterPath()
-        outline.addRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 22, 22)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, 30 if dark else 180), 1))
-        painter.drawPath(outline)
         frame = self.movie.currentPixmap()
         if getattr(self, 'animation_error', ''):
             painter.setPen(QColor('#b43f57'))

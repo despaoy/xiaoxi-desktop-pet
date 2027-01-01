@@ -19,8 +19,13 @@ class TimerCardTests(unittest.TestCase):
 
     def test_input_and_round_adjustment(self):
         c = self.card
+        y = c.slider.mapTo(self.w, c.slider.rect().topLeft()).y()
         c.clock.click()
+        self.t.qt.processEvents()
         self.assertTrue(c.minutes.isVisible())
+        editor = c.minutes.lineEdit()
+        self.assertGreaterEqual(editor.width(), editor.fontMetrics().horizontalAdvance(c.minutes.text()))
+        self.assertEqual(c.slider.mapTo(self.w, c.slider.rect().topLeft()).y(), y)
         QTest.keyClicks(c.minutes, '33')
         QTest.keyClick(c.minutes, Qt.Key.Key_Return)
         self.t.flush()
