@@ -71,7 +71,7 @@ def record_usage(store, action_id, now=None):
     store.set(KEY, history)
 
 
-def recommended_actions(registry, store, limit=3, now=None):
+def recommended_actions(registry, store, limit=3, now=None, *, preferred=()):
     """Return a stable snapshot of eligible live actions, without writing data.
 
     Call once per menu opening. Titles and enabled states remain owned by the
@@ -85,7 +85,10 @@ def recommended_actions(registry, store, limit=3, now=None):
         logging.exception('Could not read adaptive shortcut usage; using defaults')
         history = {}
     candidates = []
-    for order, key in enumerate(ELIGIBLE_IDS):
+    order_ids = dict.fromkeys((*preferred, *ELIGIBLE_IDS))
+    for order, key in enumerate(order_ids):
+        if key not in ELIGIBLE_IDS:
+            continue
         action = registry.items.get(key)
         if action is None or not registry.available(action):
             continue

@@ -1,5 +1,5 @@
 """Menu-only presentation and metric budgets; no usage or business state."""
-import math
+import re
 
 SHORTCUT_LABELS = {
     'companion.idle': '回到待机', 'companion.wave': '挥手问好',
@@ -26,7 +26,10 @@ def shortcut_presentation(action_id, title):
     """
     title = ' '.join(str(title).split())
     if action_id == 'productivity.focus':
-        label = '开始专注' if title == '开始 25 分钟专注' else title
+        minutes = re.fullmatch(r'开始 (\d+) 分钟专注', title)
+        label = title
+        if minutes:
+            label = '开始专注' if minutes[1] == '25' else f'专注{minutes[1]}分'
     elif action_id == 'settings.dnd':
         label = {'开启免打扰': '开启免扰', '关闭免打扰': '关闭免扰'}.get(title, title)
     else:
@@ -34,14 +37,10 @@ def shortcut_presentation(action_id, title):
     return label, SHORTCUT_ICONS.get(action_id, 'heart')
 
 
-def layout_width(measure, quick_labels, category_labels, scale, screen_width):
-    # Three equal cells: icon+gap+horizontal padding=28 logical px, outer
-    # insets/gaps=34px. This was absent from the old category-only calculation.
-    quick = max((measure(label) for label in quick_labels), default=0)
-    category = max((measure(label) for label in category_labels), default=0)
-    wanted = max(260 * scale, 3 * (quick + 28 * scale) + 34 * scale,
-                 category + 76 * scale)
-    return min(math.ceil(wanted), max(120, int(screen_width) - 16))
+def arc_metrics(screen_width, count):
+    # 8 px screen margin per side, 4 px card inset and 4 px label padding per side.
+    width = min(352, screen_width - 16)
+    return width, max(1, (width - 8) // count - 8)
 
 
 def wrap_label(text, measure, width):

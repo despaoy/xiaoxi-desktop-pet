@@ -99,6 +99,30 @@ class MenuQtTests(unittest.TestCase):
         self.qt.processEvents()
         return menu
 
+    def test_compact_focus_label_keeps_full_action_name(self):
+        title = '开始 39 分钟专注'
+        self.app.registry.items['productivity.focus'].label = title
+        button = self.open().quick_buttons[0]
+        self.assertEqual(button.text(), '专注39分')
+        self.assertEqual(button.toolTip(), title)
+        self.assertEqual(button.accessibleName(), title)
+
+    def test_arc_defaults_and_vertical_flyout(self):
+        self.app.registry.add(Action('companion.wave', 'companion', '挥手打招呼', Mock()))
+        menu = self.open()
+        self.assertEqual([a.id for a in menu.quick_actions],
+                         ['productivity.focus', 'companion.wave', 'companion.idle'])
+        for anchor in menu.rows:
+            menu.open_submenu(anchor)
+            self.qt.processEvents()
+            rect = menu.flyout.frameGeometry()
+            center = anchor.mapToGlobal(anchor.rect().center())
+            self.assertTrue(rect.left() <= center.x() <= rect.right())
+            self.assertFalse(rect.contains(center))
+        menu.close()
+        record_usage(self.store, 'shortcuts.mute')
+        self.assertEqual(self.open().quick_actions[0].id, 'shortcuts.mute')
+
     def test_pointer_crossing_preserves_flyout_until_hover_settles(self):
         self.store.set('pet.smooth', False)
         menu = self.open()
@@ -245,8 +269,9 @@ class MenuQtTests(unittest.TestCase):
             self.assertEqual(render(menu, scale).width(), round(menu.width()*scale))
             for button in menu.quick_buttons + menu.rows:
                 self.assertNotIn('…', button.text())
-                width = button.fontMetrics().horizontalAdvance(button.text())
-                self.assertLessEqual(width + (20 if button.tile else 56), button.width())
+                padding = 8 if button.orb else 20  # category icon and gap
+                for line in button.text().splitlines():
+                    self.assertLessEqual(button.fontMetrics().horizontalAdvance(line) + padding, button.width())
 
     def test_card_width_and_antialiased_corners(self):
         for width in (260, 390, 520):

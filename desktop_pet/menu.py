@@ -5,14 +5,14 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QPropertyAnimation, QRectF, QSettings, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from desktop_pet.action_usage import recommended_actions
 from desktop_pet.actions import CATEGORIES
-from desktop_pet.menu_style import layout_width, shortcut_presentation, wrap_label
+from desktop_pet.menu_style import arc_metrics, shortcut_presentation, wrap_label
 from desktop_pet.theme import DARK, LIGHT
 
 BASE = Path(__file__).resolve().parent.parent
@@ -104,7 +104,11 @@ def draw_menu_icon(painter, x, y, name, size=18, color=LIGHT.accent):
     def oval(values):
         painter.drawEllipse(QRectF(QPointF(*values[:2]), QPointF(*values[2:])))
 
-    if name == 'folder':
+    if name == 'grid':
+        for u in (2, 11.5):
+            for v in (2, 11.5):
+                painter.drawRoundedRect(QRectF(u, v, 6.5, 6.5), 1.4, 1.4)
+    elif name == 'folder':
         line([2,5,2,17,18,17,18,7,10,7,8,4,2,4,2,5])
     elif name == 'speaker':
         line([2,8,6,8,11,4,11,17,6,13,2,13,2,8])
@@ -200,17 +204,23 @@ def _round_pixmap(pix, logical=32, ratio=1.0):
 
 class Button(QAbstractButton):
     def __init__(self, menu, title, icon, callback, *, tile=False, category=None, danger=False,
-                 enabled=True, flyout=False, flat=False):
+                 enabled=True, flyout=False, orb=False, mini_orb=False, tip=None):
         super().__init__()
         self.menu, self.category = menu, category
         self.tile, self.danger, self.flyout = tile, danger, flyout
-        self.flat = flat
-        self.stacked = tile and not flat and bool(icon)
+        self.orb, self.mini_orb = orb, mini_orb
         self.symbol = icon
         self.setText(title)
-        self.setFont(menu_font(12 if tile else 13))
-        if self.stacked:
-            self.setFixedHeight(34 + self.fontMetrics().height() * len(title.splitlines()) + 6)
+        self.setFont(menu_font(12 if (tile or orb or mini_orb) else 13))
+        if tip:
+            self.setToolTip(tip)
+            self.setAccessibleName(tip)
+        if self.mini_orb:
+            self.setFixedSize(46, 56)
+        elif self.orb:
+            self.setFixedHeight(74 + self.fontMetrics().height() * len(title.splitlines()))
+        elif category:
+            self.setFixedHeight(34)
         else:
             self.setFixedHeight(max(28, self.fontMetrics().height() * len(title.splitlines()) + 8))
         self.setEnabled(enabled)
@@ -242,14 +252,10 @@ class Button(QAbstractButton):
 
     def paintEvent(self, event):
         colors = self.menu.colors
+        dark = colors is DARK
         active = (self.hasFocus() or self.underMouse() or self is self.menu.active_anchor) and self.isEnabled()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        if active or (self.tile and not self.flat and not self.stacked):
-            fill = (colors.warning if self.danger else colors.hover) if active else colors.soft
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(fill))
-            painter.drawRoundedRect(self.rect(), 12 if self.stacked else 10, 12 if self.stacked else 10)
         ink = colors.accent if active else colors.ink
         accent = colors.accent
         if self.danger:
@@ -258,14 +264,18 @@ class Button(QAbstractButton):
             painter.translate(0, 1)
         if not self.isEnabled():
             ink = accent = colors.disabled
-        if self.stacked:
-            cx = self.width() / 2
+        if self.category and not active:
+            accent = '#dbd0fa' if dark else '#796395'
+        if self.orb or self.mini_orb:
+            self.draw_orb(painter, active, dark, accent)
+            return
+        if active or (self.tile and not self.category):
+            fill = (colors.warning if self.danger else colors.hover) if active else colors.soft
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(colors.card if active else colors.soft))
-            painter.drawEllipse(QPointF(cx, 18), 14, 14)
-            draw_menu_icon(painter, cx - 9, 9, self.symbol, 18, accent)
-            painter.setPen(QColor(ink))
-            painter.drawText(self.rect().adjusted(0, 34, 0, 0), Qt.AlignHCenter | Qt.AlignTop, self.text())
+            painter.setBrush(QColor(fill))
+            painter.drawRoundedRect(self.rect(), 11, 11)
+        if self.category and self.width() < self.fontMetrics().horizontalAdvance(self.text()) + 20:
+            draw_menu_icon(painter, (self.width()-18)/2, (self.height()-18)/2, self.symbol, 18, accent)
             return
         size = 16 if self.tile else 18
         left = 8
@@ -277,10 +287,57 @@ class Button(QAbstractButton):
             left += 20 if self.tile else 28
         painter.setPen(QColor(ink))
         painter.drawText(self.rect().adjusted(left, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, self.text())
-        if self.category:
-            x, y = self.width() - 14, self.height() / 2
-            painter.setPen(QPen(QColor(colors.muted), 1.5, Qt.SolidLine, Qt.RoundCap))
-            painter.drawPolyline([QPointF(x, y-4), QPointF(x+4, y), QPointF(x, y+4)])
+
+    def draw_orb(self, p, active, dark, accent):
+        small = self.mini_orb
+        cx = self.width()/2
+        cy = 18 if small else 33
+        radius = min(14 if small else 26, cx-4) + int(active)
+        center = QPointF(cx, cy)
+        p.setPen(Qt.NoPen)
+        for i in range(6, 0, -1):
+            p.setBrush(QColor(19, 10, 50, 14 if dark else 8))
+            p.drawEllipse(center + QPointF(0, 3), radius+i, radius+i)
+        if active:
+            glow = QRadialGradient(center, radius+9)
+            glow.setColorAt(0, QColor('#eac3fc'))
+            glow.setColorAt(.78, QColor(225, 149, 236, 170))
+            glow.setColorAt(1, Qt.transparent)
+            p.setBrush(glow)
+            p.drawEllipse(center, radius+9, radius+9)
+        fill = QLinearGradient(cx-radius, cy-radius, cx+radius, cy+radius)
+        tones = ('#514b75','#313354','#514171') if dark else ('#fff6f9','#f6f3fc','#e2dbf6')
+        for t, tone in zip((0, .5, 1), tones):
+            fill.setColorAt(t, QColor(tone))
+        rim = QColor(255,255,255,105 if dark else 238)
+        p.setPen(QPen(rim, 1.3))
+        p.setBrush(fill)
+        p.drawEllipse(center, radius, radius)
+        sheen = QRadialGradient(center - QPointF(radius*.42, radius*.53), radius*1.15)
+        sheen.setColorAt(0, QColor(255, 250, 246, 55 if dark else 218))
+        sheen.setColorAt(1, QColor(255, 215, 249, 0))
+        p.setBrush(sheen)
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(center, radius-1, radius-1)
+        if active:
+            p.setPen(QPen(rim, 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(center, radius+3, radius+3)
+        size = 16 if small else 22
+        color = accent if active or self.danger else ('#ded5ff' if dark else '#796395')
+        draw_menu_icon(p, cx-size/2, cy-size/2, self.symbol, size, color)
+        # One text pass on a local contrast surface, independent of the wallpaper.
+        fm = self.fontMetrics()
+        lines = self.text().splitlines() or ['']
+        width = min(self.width()-2, max(map(fm.horizontalAdvance, lines))+12)
+        rect = QRectF((self.width()-width)/2, 34 if small else 63,
+                      width, fm.lineSpacing()*len(lines)+4)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(30, 29, 53, 226) if dark else QColor(252, 249, 255, 232))
+        p.drawRoundedRect(rect, 8, 8)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.setPen(QColor(self.menu.colors.danger if self.danger and active else self.menu.colors.ink))
+        p.drawText(rect, Qt.AlignCenter, self.text())
 
 
 class MenuTimer(QWidget):
@@ -289,8 +346,8 @@ class MenuTimer(QWidget):
         self.menu, self.service = menu, service
         self.revision = service.revision
         row = QHBoxLayout(self)
-        row.setContentsMargins(2, 0, 2, 0)
-        row.setSpacing(4)
+        row.setContentsMargins(16, 6, 12, 8)
+        row.setSpacing(6)
         self.caption = label('', menu.colors.ink, 12, True)
         row.addWidget(self.caption, 1)
         self.controls = {}
@@ -303,6 +360,28 @@ class MenuTimer(QWidget):
         self.tick.timeout.connect(self.refresh)
         self.tick.start(1000)
         self.refresh()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        dark = self.menu.colors is DARK
+        body = QRectF(self.rect()).adjusted(4, 2, -4, -4)
+        r = body.height() / 2
+        painter.setPen(Qt.NoPen)
+        for i in (1, 2):
+            painter.setBrush(QColor(0, 0, 0, 22 - 8 * i) if dark else QColor(80, 60, 160, 12 - 4 * i))
+            painter.drawRoundedRect(body.translated(0, 1.5).adjusted(-i, -i, i, i), r + i, r + i)
+        fill = QLinearGradient(body.topLeft(), body.bottomLeft())
+        if dark:
+            fill.setColorAt(0, QColor(44, 48, 78, 228))
+            fill.setColorAt(1, QColor(30, 34, 58, 236))
+        else:
+            fill.setColorAt(0, QColor(255, 255, 255, 238))
+            fill.setColorAt(1, QColor(246, 243, 255, 226))
+        rim = QColor(215, 205, 255, 70) if dark else QColor(255, 255, 255, 230)
+        painter.setBrush(fill)
+        painter.setPen(QPen(rim, 1))
+        painter.drawRoundedRect(body, r, r)
 
     def enterEvent(self, event):
         self.menu.close_submenu()
@@ -360,6 +439,7 @@ class Card(QWidget):
         self.placement_area = bounds(app.root.screen().availableGeometry())
         self.placement_obstacles = []
         self.rows = []
+        self.scroll = None
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -411,7 +491,7 @@ class Card(QWidget):
         left, top, right, bottom = self.placement_area
         self.body.activate()
         excess = self.sizeHint().height() - (bottom - top - 16)
-        if self.rows and excess > 0:
+        if self.scroll is not None and excess > 0:
             self.scroll.setFixedHeight(max(28, self.scroll.height() - excess))
             self.body.activate()
         self.setFixedHeight(self.sizeHint().height())
@@ -429,15 +509,16 @@ class Card(QWidget):
         key = event.key()
         if key == Qt.Key_Escape:
             self.menu.close()
-        elif key in (Qt.Key_Down, Qt.Key_Up):
+        elif key in (Qt.Key_Down, Qt.Key_Up) or (self is self.menu and key in (Qt.Key_Left, Qt.Key_Right)):
             rows = [row for row in self.rows if row.isEnabled()]
             if rows:
                 current = self.focusWidget()
-                step = 1 if key == Qt.Key_Down else -1
+                step = 1 if key in (Qt.Key_Down, Qt.Key_Right) else -1
                 index = rows.index(current) if current in rows else (-1 if step > 0 else 0)
                 target = rows[(index + step) % len(rows)]
                 target.setFocus(Qt.TabFocusReason)
-                self.scroll.ensureWidgetVisible(target, 0, 0)
+                if self.scroll is not None:
+                    self.scroll.ensureWidgetVisible(target, 0, 0)
         else:
             super().keyPressEvent(event)
 
@@ -456,7 +537,7 @@ class Submenu(Card):
         super().__init__(menu.app, width, palette=menu.colors)
         self.menu = menu
         self.placement_area = menu.placement_area
-        self.placement_obstacles = menu.placement_obstacles + [bounds(menu.frameGeometry())]
+        self.placement_obstacles = menu.placement_obstacles
         header = label(CATEGORIES[category][0], self.colors.muted, 12, True)
         header.setContentsMargins(8, 4, 0, 2)
         self.body.addWidget(header)
@@ -499,18 +580,64 @@ class Submenu(Card):
         self.body.addWidget(caption)
 
 
+class _CategoryPill(QWidget):
+    def __init__(self, menu):
+        super().__init__()
+        self.menu = menu
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(12, 5, 12, 7)
+        self.row.setSpacing(2)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        dark = self.menu.colors is DARK
+        body = QRectF(self.rect()).adjusted(4, 2, -4, -4)
+        r = min(24.0, body.height() / 2)
+        painter.setPen(Qt.NoPen)
+        for i in (1, 2, 3):
+            alpha = 26 - 7 * i if dark else 14 - 4 * i
+            color = QColor(0, 0, 0, alpha) if dark else QColor(70, 50, 150, alpha)
+            painter.setBrush(color)
+            painter.drawRoundedRect(body.translated(0, 2).adjusted(-i, -i, i, i), r + i, r + i)
+        fill = QLinearGradient(body.topLeft(), body.bottomLeft())
+        if dark:
+            fill.setColorAt(0, QColor(42, 46, 74, 224))
+            fill.setColorAt(1, QColor(28, 31, 52, 234))
+        else:
+            fill.setColorAt(0, QColor(255, 255, 255, 236))
+            fill.setColorAt(1, QColor(246, 243, 255, 224))
+        rim = QColor(215, 205, 255, 72) if dark else QColor(255, 255, 255, 230)
+        painter.setBrush(fill)
+        painter.setPen(QPen(rim, 1))
+        painter.drawRoundedRect(body, r, r)
+        painter.setPen(QPen(QColor(255, 255, 255, 36 if dark else 220), 1))
+        painter.drawLine(QPointF(body.left() + r, body.top() + 0.5),
+                         QPointF(body.right() - r, body.top() + 0.5))
+
+
 class ContextMenu(Card):
     def __init__(self, app, x, y):
-        actions = tuple(recommended_actions(app.registry, app.store))
+        actions = tuple(recommended_actions(app.registry, app.store,
+                          preferred=('productivity.focus', 'companion.wave', 'companion.idle')))
         pet, area = popup_anchor(app)
         screen = QApplication.screenAt(QPoint(x, y))
         if screen:
             area = bounds(screen.availableGeometry())
-        labels = [shortcut_presentation(a.id, a.title) for a in actions]
         measure = QFontMetrics(menu_font(12)).horizontalAdvance
-        width = layout_width(measure, [s for s, _ in labels], [s for s, _ in CATEGORIES.values()],
-                             1, area[2] - area[0])
-        super().__init__(app, width)
+        orb_specs = []
+        for action in actions:
+            tip = action.title
+            title, icon = shortcut_presentation(action.id, tip)
+            orb_specs.append((title, icon, tip, lambda checked=False, key=action.id: self.run(app.invoke_action, key)))
+        orb_specs.extend([
+            ('小屋', 'home', '打开功能小屋', lambda: self.run(app.show_hub)),
+            ('工作台', 'grid', '打开工作台', lambda: self.run(app.show_hub, 'workbench')),
+        ])
+        names = dict(companion='动作', productivity='提醒', shortcuts='快捷', usage='统计', settings='设置')
+        width, budget = arc_metrics(area[2] - area[0], len(orb_specs))
+        super().__init__(app, width, inset=4)
+        self.body.setSpacing(6)
         self.menu = self
         self.placement_area = area
         if pet[2] > pet[0] and pet[3] > pet[1]:
@@ -520,51 +647,37 @@ class ContextMenu(Card):
         self.hover = QTimer(self)
         self.hover.setSingleShot(True)
         self.hover.timeout.connect(lambda: self.open_submenu(self.pending))
-        self._header()
-        quick = self._horizontal()
-        quick.setContentsMargins(3, 0, 3, 0)
+
+        # Curved row, with the outside two shortcuts near the category strip.
+        arc = QHBoxLayout()
+        arc.setSpacing(0)
         self.quick_buttons = []
-        budget = (width - 22 - 4 * (len(actions) - 1)) // max(1, len(actions)) - 22
-        for action, (title, icon) in zip(actions, labels):
-            text = '\n'.join(wrap_label(title, measure, max(1, budget)))
-            button = Button(self, text, icon, lambda checked=False, key=action.id: self.run(app.invoke_action, key),
-                            tile=True)
-            button.setToolTip(action.title)
-            self.quick_buttons.append(button)
-            quick.addWidget(button, 1)
-        self._divider()
-        self.category_rows = {
-            key: Button(self, title, CATEGORY_ICONS[key],
-                        lambda checked=False, k=key: self.open_submenu(self.category_rows[k], True), category=key)
-            for key, (title, _) in CATEGORIES.items()
-        }
-        self.add_rows(list(self.category_rows.values()))
-        self._divider()
-        footer = self._horizontal()
-        footer.addWidget(Button(self, '显示宠物' if app.pet_hidden else '隐藏宠物',
-                                'eye' if app.pet_hidden else 'eye_off', lambda: self.run(app.toggle_pet_visibility)), 1)
-        footer.addWidget(Button(self, '退出桌宠', 'power', lambda: self.run(app.close), danger=True), 1)
-        self.finish(x + 6, y + 6)
-        QApplication.instance().installEventFilter(self)
-        self._sync_menu(True)
+        rise = min(86, max(0, (area[3]-area[1]-260)//2))
+        for i, (title, icon, tip, cb) in enumerate(orb_specs):
+            distance = abs(2 * i / (len(orb_specs) - 1) - 1)
+            dy = round(rise * distance**1.8)
+            text = '\n'.join(wrap_label(title, measure, budget))
+            btn = Button(self, text, icon, cb, orb=True, tip=tip)
+            if i < len(actions):
+                self.quick_buttons.append(btn)
+            slot = QVBoxLayout()
+            slot.setContentsMargins(0, dy, 0, rise-dy)
+            slot.addWidget(btn)
+            arc.addLayout(slot, 1)
+        self.body.addLayout(arc)
 
-    def _horizontal(self):
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        self.body.addLayout(row)
-        return row
+        # Show a separate timer only during an active session.
+        plugins = getattr(getattr(self.app, 'plugins', None), 'plugins', {})
+        service = getattr(plugins.get('productivity'), 'timer', None)
+        if service and service.current:
+            self.timer_strip = MenuTimer(self, service)
+            timer_row = QHBoxLayout()
+            timer_row.addStretch()
+            timer_row.addWidget(self.timer_strip)
+            timer_row.addStretch()
+            self.body.addLayout(timer_row)
 
-    def _divider(self):
-        line = QWidget()
-        line.setFixedHeight(1)
-        line.setStyleSheet(
-            f'background:qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 transparent, stop:0.5 {self.colors.line}, stop:1 transparent)'
-        )
-        self.body.addWidget(line)
-
-    def _header(self):
-        header = self._horizontal()
-        header.setContentsMargins(2, 0, 2, 0)
+        pill = _CategoryPill(self)
         self.avatar = label('汐', self.colors.accent, 16, True)
         self.avatar.setFixedSize(32, 32)
         self.avatar.setAlignment(Qt.AlignCenter)
@@ -572,20 +685,64 @@ class ContextMenu(Card):
         if not portrait.isNull():
             ratio = max(1.0, self.devicePixelRatioF())
             self.avatar.setPixmap(_round_pixmap(portrait, 32, ratio))
-        header.addWidget(self.avatar)
-        header.addSpacing(5)
         status = '免打扰' if self.app.store.get('dnd', False) else '专注中' if getattr(self.app, 'focused', False) else '小汐'
-        header.addWidget(label(status, self.colors.ink, bold=True), 1)
-        for title, icon, args in [('小屋', 'home', ()), ('工作台', 'chart', ('workbench',))]:
-            button = Button(self, title, icon, lambda checked=False, a=args: self.run(self.app.show_hub, *a),
-                            tile=True, flat=True)
-            button.setFixedWidth(button.fontMetrics().horizontalAdvance(title) + 34)
-            header.addWidget(button)
-        plugins = getattr(getattr(self.app, 'plugins', None), 'plugins', {})
-        service = getattr(plugins.get('productivity'), 'timer', None)
-        if service and service.current:
-            self.timer_strip = MenuTimer(self, service)
-            self.body.addWidget(self.timer_strip)
+        self.avatar.setToolTip(status)
+        pill.row.addWidget(self.avatar)
+        self.avatar.setVisible(width >= 315)
+        self.category_rows = {}
+        for key, (title, _) in CATEGORIES.items():
+            btn = Button(self, names.get(key, title), CATEGORY_ICONS[key],
+                         lambda checked=False, k=key: self.open_submenu(self.category_rows[k], True),
+                         tile=True, category=key, tip=title)
+            self.category_rows[key] = btn
+            pill.row.addWidget(btn, 1)
+        self.rows = list(self.category_rows.values())
+        self.body.addWidget(pill)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(2)
+        bottom.addStretch()
+        visibility = '显示' if app.pet_hidden else '隐藏'
+        bottom.addWidget(Button(self, visibility, 'eye' if app.pet_hidden else 'eye_off',
+                                lambda: self.run(app.toggle_pet_visibility), mini_orb=True, tip=visibility + '宠物'))
+        bottom.addWidget(Button(self, '退出', 'power', lambda: self.run(app.close),
+                                danger=True, mini_orb=True, tip='退出桌宠'))
+        bottom.addSpacing(6)
+        self.body.addLayout(bottom)
+
+        if self.placement_obstacles:
+            l, t, r, b = pet
+            x = l-width-6 if l-area[0] >= width+6 else r+6
+            y = (t+b-self.sizeHint().height())//2
+        else:
+            x, y = x+6, y+6
+        self.finish(x, y)
+        QApplication.instance().installEventFilter(self)
+        self._sync_menu(True)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        dark = self.colors is DARK
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(220, 210, 255, 145) if dark else QColor(155, 135, 245, 135))
+        for fx, fy, r in ((.09,.25,4),(.35,.035,6),(.70,.05,3),(.87,.22,7),(.25,.54,4)):
+            painter.save()
+            painter.translate(self.width() * fx, self.height() * fy)
+            star = QPainterPath()
+            star.moveTo(0, -r)
+            star.quadTo(0, 0, r, 0)
+            star.quadTo(0, 0, 0, r)
+            star.quadTo(0, 0, -r, 0)
+            star.quadTo(0, 0, 0, -r)
+            painter.drawPath(star)
+            painter.restore()
+
+    def mousePressEvent(self, event):
+        if event.button() in (Qt.LeftButton, Qt.RightButton):
+            self.close()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def run(self, callback, *args):
         self.close()
@@ -623,12 +780,20 @@ class ContextMenu(Card):
             self.active_anchor = anchor
             anchor.update()
             self.flyout = Submenu(self, anchor.category)
-            x = self.x() + self.width() + 12
-            pet = self.placement_obstacles[0] if self.placement_obstacles else None
-            if (pet and self.x() + self.width() / 2 < (pet[0] + pet[2]) / 2) or (
-                    x + self.flyout.width() > self.placement_area[2] - 8):
-                x = self.x() - self.flyout.width() - 12
-            self.flyout.finish(x, anchor.mapToGlobal(QPoint()).y() - 6, focus=False)
+            child = self.flyout
+            left, top, right, bottom = self.placement_area
+            center = anchor.mapToGlobal(anchor.rect().center())
+            above, below = center.y()-28, center.y()+28
+            child.body.activate()
+            h = child.sizeHint().height()
+            if h <= above-top-16 or above-top >= bottom-below:
+                child.placement_area = (left, top, right, min(bottom, max(top+100, above)))
+                y = above-h
+            else:
+                child.placement_area = (left, max(top, min(bottom-100, below)), right, bottom)
+                y = below
+            child.finish(center.x()-child.width()//2, y, focus=False)
+            child.raise_()
         if focus:
             self.flyout.activateWindow()
             next((r for r in self.flyout.rows if r.isEnabled()), self.flyout).setFocus()

@@ -10,9 +10,8 @@ except ImportError:
     Image = None
 
 from desktop_pet.action_usage import ELIGIBLE_IDS
-from desktop_pet.actions import CATEGORIES
 from desktop_pet.menu import menu_font, draw_menu_icon
-from desktop_pet.menu_style import layout_width, shortcut_presentation, wrap_label
+from desktop_pet.menu_style import arc_metrics, shortcut_presentation, wrap_label
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,7 +31,8 @@ class PresentationTests(unittest.TestCase):
 
     def test_focus_state_and_break_kind_are_not_lost(self):
         self.assertEqual(shortcut_presentation('productivity.focus', '开始 25 分钟专注'), ('开始专注', 'clock'))
-        for title in ('暂停专注', '继续专注', '暂停休息', '继续休息', '开始 45 分钟专注'):
+        self.assertEqual(shortcut_presentation('productivity.focus', '开始 45 分钟专注'), ('专注45分', 'clock'))
+        for title in ('暂停专注', '继续专注', '暂停休息', '继续休息'):
             with self.subTest(title=title):
                 self.assertEqual(shortcut_presentation('productivity.focus', title), (title, 'clock'))
 
@@ -78,21 +78,18 @@ from desktop_pet.menu import ContextMenu
         title = '一个很长但包含重要含义的新动作'
         self.assertEqual(shortcut_presentation('plugin.future', title)[0], title)
 
-    def test_metric_budget_includes_three_shortcuts_not_just_category(self):
-        measure = lambda text: len(text) * 12
-        labels = ('继续专注', '轻轻放松', '看看周围')
-        width = layout_width(measure, labels, ('动作与互动',), 1, 1920)
-        budget = (width - 34) // 3 - 28
-        self.assertGreaterEqual(budget, max(map(measure, labels)))
-        wider = layout_width(measure, ('开始 45 分钟专注',), ('动作与互动',), 1, 1920)
-        self.assertGreater(wider, width)
+    def test_arc_budget_accounts_for_variable_shortcut_count(self):
+        for count in range(2, 6):
+            width, budget = arc_metrics(1920, count)
+            self.assertEqual(width, 352)
+            self.assertLessEqual((budget + 8) * count + 8, width)
+            self.assertGreaterEqual(budget, 4 * 12)
 
     def test_small_screen_wraps_without_losing_characters(self):
         measure = lambda text: len(text) * 12
         title = '一个很长但包含重要含义的新动作'
-        width = layout_width(measure, (title,), ('动作与互动',), 1, 220)
+        width, budget = arc_metrics(220, 5)
         self.assertEqual(width, 204)
-        budget = (width - 34) // 3 - 28
         lines = wrap_label(title, measure, budget)
         self.assertEqual(''.join(lines), title)
         self.assertGreater(len(lines), 1)
@@ -123,12 +120,10 @@ class ActualCjkMetricsTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication([])
         labels = ('继续专注', '轻轻放松', '看看周围')
-        categories = tuple(title for title, _ in CATEGORIES.values())
+        _, logical_budget = arc_metrics(3840, 5)
         for scale in (1, 1.25, 1.5, 2):
             measure = QFontMetrics(menu_font(round(12 * scale))).horizontalAdvance
-            width = layout_width(measure, labels, categories, scale, 3840)
-            cell_width = (width - round(34 * scale)) // 3
-            budget = cell_width - round(28 * scale)
+            budget = round(logical_budget * scale)
             for label in labels:
                 with self.subTest(scale=scale, label=label):
                     self.assertLessEqual(measure(label), budget)
